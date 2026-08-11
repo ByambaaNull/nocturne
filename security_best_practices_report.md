@@ -68,7 +68,7 @@ bandwidth, or upstream music-source quota.
 `/api/search`, `/api/online`, and `/api/guest/recommendations`; enforce provider
 limits at the deployment edge as well.
 
-### S-005 — Medium — mutable device data should not control external navigation — pending client hardening
+### S-005 — Medium — mutable device data should not control external navigation — corrected
 
 **Evidence:** `App.tsx:3875` and `App.tsx:4634` pass `sourceUrl` directly to
 `Linking.openURL`. Cached device data is not a trust boundary on a compromised
@@ -77,9 +77,9 @@ or rooted device.
 **Impact:** altered local data could attempt to open an unintended URL scheme or
 host.
 
-**Mitigation required before hosting:** validate HTTPS URLs against the existing
-YouTube/Spotify allowlist immediately before opening an external browser or
-WebView.
+**Fix:** `trustedMusicUrl` now validates HTTPS, rejects embedded credentials,
+and permits only the supported YouTube/Spotify hosts immediately before opening
+an external browser or WebView.
 
 ### S-006 — Informational — malware limits
 

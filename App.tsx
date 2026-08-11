@@ -251,6 +251,29 @@ const serverHost = (baseUrl: string) => {
     return baseUrl;
   }
 };
+const TRUSTED_MUSIC_HOSTS = new Set([
+  "youtube.com",
+  "www.youtube.com",
+  "music.youtube.com",
+  "youtu.be",
+  "open.spotify.com",
+]);
+const trustedMusicUrl = (value?: string) => {
+  try {
+    const url = new URL(value || "");
+    if (
+      url.protocol !== "https:" ||
+      url.username ||
+      url.password ||
+      !TRUSTED_MUSIC_HOSTS.has(url.hostname.toLocaleLowerCase())
+    ) {
+      return "";
+    }
+    return url.toString();
+  } catch {
+    return "";
+  }
+};
 const safeFilePart = (value: string, fallback: string) =>
   value.replace(/[^a-z0-9._-]+/gi, "-").replace(/^-+|-+$/g, "") || fallback;
 const formatTime = (seconds: number) => {
@@ -284,7 +307,7 @@ const spotifyEmbedHtml = (sourceUrl: string) => `<!doctype html>
 <script>
 window.onSpotifyIframeApiReady=function(api){
   api.createController(document.getElementById("player"),{
-    url:${JSON.stringify(sourceUrl)},width:"100%",height:352
+    url:${JSON.stringify(trustedMusicUrl(sourceUrl))},width:"100%",height:352
   },function(player){
     player.addListener("ready",function(){player.play()});
   });
@@ -3638,6 +3661,13 @@ function MusicApp() {
     </>
   );
 
+  const onlineSourceUrl = trustedMusicUrl(current?.sourceUrl);
+  const onlineEmbedUrl = trustedMusicUrl(current?.embedUrl);
+  const canShowOnlinePlayer = Boolean(
+    current?.source === "spotify" ? onlineSourceUrl : onlineEmbedUrl,
+  );
+  const trackMenuSourceUrl = trustedMusicUrl(trackMenu?.sourceUrl);
+
   return (
     <View style={styles.app}>
       <StatusBar style="light" />
@@ -3852,7 +3882,7 @@ function MusicApp() {
       <Modal
         animationType={reducedMotion ? "none" : "slide"}
         onRequestClose={() => setOnlinePlayerOpen(false)}
-        visible={onlinePlayerOpen && Boolean(current?.embedUrl)}
+        visible={onlinePlayerOpen && canShowOnlinePlayer}
       >
         <View style={[styles.onlinePlayer, { paddingTop: insets.top + 10 }]}>
           <View style={styles.nowHeader}>
@@ -3871,9 +3901,8 @@ function MusicApp() {
             <IconButton
               icon="open-outline"
               label="Open original source"
-              onPress={() =>
-                current?.sourceUrl && Linking.openURL(current.sourceUrl)
-              }
+              disabled={!onlineSourceUrl}
+              onPress={() => Linking.openURL(onlineSourceUrl)}
               size={23}
             />
           </View>
@@ -3890,8 +3919,8 @@ function MusicApp() {
                   onError: () =>
                     setError("Online player could not be loaded"),
                   ...(current?.source === "spotify"
-                    ? { srcDoc: spotifyEmbedHtml(current.sourceUrl) }
-                    : { src: current?.embedUrl || "about:blank" }),
+                    ? { srcDoc: spotifyEmbedHtml(onlineSourceUrl) }
+                    : { src: onlineEmbedUrl || "about:blank" }),
                   style: {
                     background: "#000",
                     border: 0,
@@ -3913,10 +3942,10 @@ function MusicApp() {
                   source={
                     current?.source === "spotify"
                       ? {
-                          html: spotifyEmbedHtml(current.sourceUrl),
+                          html: spotifyEmbedHtml(onlineSourceUrl),
                           baseUrl: "https://open.spotify.com",
                         }
-                      : { uri: current?.embedUrl || "about:blank" }
+                      : { uri: onlineEmbedUrl || "about:blank" }
                   }
                   style={[
                     styles.onlineWebView,
@@ -4626,12 +4655,12 @@ function MusicApp() {
                       onPress={() => removeSavedTrack(trackMenu)}
                     />
                   ) : null}
-                  {trackMenu.sourceUrl ? (
+                  {trackMenuSourceUrl ? (
                     <MenuAction
                       icon="open-outline"
                       label="Open source"
                       onPress={() => {
-                        Linking.openURL(trackMenu.sourceUrl);
+                        Linking.openURL(trackMenuSourceUrl);
                         setTrackMenu(null);
                       }}
                     />
