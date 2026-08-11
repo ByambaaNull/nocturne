@@ -1,0 +1,13 @@
+services:
+  - type: web
+    name: nocturne
+    runtime: docker
+    plan: starter
+    region: singapore
+    dockerfilePath: ./server/Dockerfile
+    dockerContext: .
+    healthCheckPath: /health
+    disk:
+      name: nocturne-data
+      mountPath: /data
+      sizeGB: 1

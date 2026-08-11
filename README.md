@@ -94,6 +94,11 @@ proxies audio. Vercel is useful for the web preview, but not for this server.
 Use a container host such as Railway, Render, or Fly.io, keep the data volume
 private, and put HTTPS in front of it.
 
+Render users can use the included `render.yaml`. It creates one Docker web
+service in Singapore, checks `/health`, and attaches a 1 GB disk at `/data` for
+your user data and backups. Render requires a paid web service for persistent
+disks.
+
 If you use the web version, set `MUSIC_ALLOWED_ORIGINS` to its exact HTTPS URL
 (for example, `https://music.example.com`). Native Android and iOS apps do not
 need this setting.
