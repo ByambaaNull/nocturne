@@ -66,11 +66,20 @@ const USER_BACKUP_KEEP = Math.max(
   1,
   Math.min(100, Number(process.env.MUSIC_BACKUP_KEEP) || 14),
 );
+const ALLOWED_WEB_ORIGINS = new Set(
+  String(process.env.MUSIC_ALLOWED_ORIGINS || "")
+    .split(",")
+    .map((origin) => origin.trim())
+    .filter(Boolean),
+);
+const PUBLIC_MUSIC_REQUEST_LIMIT = 30;
+const PUBLIC_MUSIC_REQUEST_WINDOW_MS = 10 * 60 * 1000;
 const streamTickets = new Map();
 const onlineStreams = new Map();
 const loginFailures = new Map();
 const loginIpAttempts = new Map();
 const signupAttempts = new Map();
+const publicMusicAttempts = new Map();
 const scryptAsync = promisify(scryptCallback);
 
 const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
@@ -328,6 +337,27 @@ function rateLimited(res, seconds) {
     { error: "Too many attempts; try again later" },
     { "Retry-After": String(seconds) },
   );
+}
+
+function allowedBrowserOrigin(req) {
+  const origin = String(req.headers.origin || "").trim();
+  if (!origin) return "";
+  if (ALLOWED_WEB_ORIGINS.has(origin)) return origin;
+  if (
+    process.env.NODE_ENV !== "production" &&
+    /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(origin)
+  ) {
+    return origin;
+  }
+  return "";
+}
+
+function applyCors(req, res) {
+  const origin = allowedBrowserOrigin(req);
+  if (!origin) return "";
+  res.setHeader("Access-Control-Allow-Origin", origin);
+  res.setHeader("Vary", "Origin");
+  return origin;
 }
 
 function backupTimestamp(name) {
@@ -1213,9 +1243,6 @@ export async function buildRecommendationFeed(
 function json(res, status, body, extraHeaders = {}) {
   const data = Buffer.from(JSON.stringify(body));
   res.writeHead(status, {
-    "Access-Control-Allow-Headers": "Authorization, Content-Type",
-    "Access-Control-Allow-Methods": "GET, POST, PATCH, DELETE, HEAD, OPTIONS",
-    "Access-Control-Allow-Origin": "*",
     "Cache-Control": "no-store",
     "Content-Length": data.length,
     "Content-Type": "application/json; charset=utf-8",
@@ -1350,7 +1377,6 @@ function streamTrack(req, res, id, asDownload) {
   const range = parseRange(req.headers.range, size);
   if (range?.invalid) {
     res.writeHead(416, {
-      "Access-Control-Allow-Origin": "*",
       "Content-Range": `bytes */${size}`,
     });
     res.end();
@@ -1360,8 +1386,6 @@ function streamTrack(req, res, id, asDownload) {
   const end = range?.end ?? size - 1;
   const headers = {
     "Accept-Ranges": "bytes",
-    "Access-Control-Allow-Headers": "Authorization, Range",
-    "Access-Control-Allow-Origin": "*",
     "Content-Length": end - start + 1,
     "Content-Type": "audio/mpeg",
   };
@@ -1543,8 +1567,6 @@ async function streamOnline(req, res, id, ticket, asDownload) {
       return;
     }
     const responseHeaders = {
-      "Access-Control-Allow-Headers": "Authorization, Range",
-      "Access-Control-Allow-Origin": "*",
       "Cache-Control": "private, no-store",
       "Content-Type":
         upstream.headers.get("content-type") || item.contentType,
@@ -1909,6 +1931,22 @@ function clientIp(req) {
   return req.socket.remoteAddress || "unknown";
 }
 
+function allowPublicMusicRequest(req, res) {
+  if (sessionFor(req)) return true;
+  const retry = retryAfter(
+    publicMusicAttempts,
+    clientIp(req),
+    PUBLIC_MUSIC_REQUEST_LIMIT,
+    PUBLIC_MUSIC_REQUEST_WINDOW_MS,
+  );
+  if (retry) {
+    rateLimited(res, retry);
+    return false;
+  }
+  recordAttempt(publicMusicAttempts, clientIp(req), PUBLIC_MUSIC_REQUEST_WINDOW_MS);
+  return true;
+}
+
 function guestCount(value, maximum = 10_000) {
   const number = Math.floor(Number(value || 0));
   return Number.isFinite(number) ? Math.max(0, Math.min(maximum, number)) : 0;
@@ -2232,12 +2270,17 @@ async function recommendGuestMusic(req, res) {
 async function route(req, res) {
   const url = new URL(req.url || "/", `http://${req.headers.host || "localhost"}`);
   const pathname = decodeURIComponent(url.pathname);
+  const browserOrigin = applyCors(req, res);
 
   if (req.method === "OPTIONS") {
+    if (req.headers.origin && !browserOrigin) {
+      res.writeHead(403, { "Cache-Control": "no-store" });
+      res.end();
+      return;
+    }
     res.writeHead(204, {
       "Access-Control-Allow-Headers": "Authorization, Content-Type, Range",
       "Access-Control-Allow-Methods": "GET, POST, PATCH, DELETE, HEAD, OPTIONS",
-      "Access-Control-Allow-Origin": "*",
     });
     res.end();
     return;
@@ -2268,16 +2311,19 @@ async function route(req, res) {
   }
 
   if (pathname === "/api/search" && req.method === "GET") {
+    if (!allowPublicMusicRequest(req, res)) return;
     await searchMusic(req, res, url);
     return;
   }
 
   if (pathname === "/api/online" && req.method === "POST") {
+    if (!allowPublicMusicRequest(req, res)) return;
     await resolveMusic(req, res);
     return;
   }
 
   if (pathname === "/api/guest/recommendations" && req.method === "POST") {
+    if (!allowPublicMusicRequest(req, res)) return;
     await recommendGuestMusic(req, res);
     return;
   }
@@ -2320,7 +2366,6 @@ async function route(req, res) {
     delete state.sessions[auth.sessionHash];
     atomicWrite(USER_STATE_FILE, state);
     res.writeHead(204, {
-      "Access-Control-Allow-Origin": "*",
       "Cache-Control": "no-store",
     });
     res.end();

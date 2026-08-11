@@ -667,6 +667,14 @@ test("accounts isolate taste and saved metadata while sharing catalogue audio", 
   assert.equal(home.status, 200);
   assert.match(home.headers.get("content-type") || "", /^text\/html/);
   assert.match(await home.text(), /Server ready\./);
+  const localWeb = await fetch(`${base}/health`, {
+    headers: { Origin: "http://localhost:8081" },
+  });
+  assert.equal(localWeb.headers.get("access-control-allow-origin"), "http://localhost:8081");
+  const unknownWeb = await fetch(`${base}/health`, {
+    headers: { Origin: "https://example.invalid" },
+  });
+  assert.equal(unknownWeb.headers.get("access-control-allow-origin"), null);
   assert.equal((await api(base, "", "/api/search")).response.status, 400);
   assert.equal(
     (
@@ -686,6 +694,10 @@ test("accounts isolate taste and saved metadata while sharing catalogue audio", 
   );
   assert.equal(guestRecommendations.response.status, 200);
   assert.equal(readFileSync(userStateFile, "utf8"), guestStateBefore);
+  for (let attempt = 0; attempt < 27; attempt += 1) {
+    assert.equal((await api(base, "", "/api/search")).response.status, 400);
+  }
+  assert.equal((await api(base, "", "/api/search")).response.status, 429);
   assert.equal((await api(base, "", "/api/tracks")).response.status, 401);
   assert.equal((await api(base, "wrong-token", "/api/me")).response.status, 401);
   const legacyOwner = await api(base, ownerToken, "/api/me");

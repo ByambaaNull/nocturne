@@ -94,6 +94,10 @@ proxies audio. Vercel is useful for the web preview, but not for this server.
 Use a container host such as Railway, Render, or Fly.io, keep the data volume
 private, and put HTTPS in front of it.
 
+If you use the web version, set `MUSIC_ALLOWED_ORIGINS` to its exact HTTPS URL
+(for example, `https://music.example.com`). Native Android and iOS apps do not
+need this setting.
+
 For a local Docker run:
 
 ```powershell
@@ -116,6 +120,8 @@ deployment checklist is in [security_best_practices_report.md](security_best_pra
   anonymous yt-dlp search is limited.
 - `MUSIC_SOURCE_TIMEOUT_MS` and `MUSIC_STREAM_IDLE_TIMEOUT_MS`: change the
   default 45-second source timeout and 60-second idle stream timeout.
+- `MUSIC_ALLOWED_ORIGINS`: a comma-separated list of web app URLs allowed to
+  call a production server. Leave it empty when you use native apps only.
 
 ## Checks
 

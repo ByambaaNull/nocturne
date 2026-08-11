@@ -52,24 +52,26 @@ Do not run `npm audit fix --force`. Its suggested change does not keep the Expo
 SDK versions compatible. Instead, move to a supported patched Expo release,
 then run the audit, Expo Doctor, native exports, typecheck, and tests again.
 
-### 2. Restrict browser access to the server - medium priority
+### 2. Restrict browser access to the server - fixed in code
 
-`server/server.mjs` currently sends `Access-Control-Allow-Origin: *`. That is
-convenient while developing, but a public server should only allow the official
-web app's domain. Native phone requests do not need a browser origin header.
+The server now accepts browser requests only from the exact URLs in
+`MUSIC_ALLOWED_ORIGINS`. Localhost remains available while developing. Native
+phone requests do not need a browser origin header.
 
-Before deployment, change the server to use a small origin allowlist and send no
-CORS header to unknown websites.
+Before deployment, set `MUSIC_ALLOWED_ORIGINS` to the HTTPS web app URL. Unknown
+websites receive no browser-access header.
 
-### 3. Put a limit on anonymous music requests - medium priority
+### 3. Put a limit on anonymous music requests - fixed in code
 
 Guest search, online resolution, and guest recommendations are deliberately
 available without an account. They can start source lookups, so an open server
 needs a per-IP request limit on `/api/search`, `/api/online`, and
 `/api/guest/recommendations`.
 
-The server already cancels disconnected streams and stops stalled source work.
-Rate limiting is the next protection before placing it on the public internet.
+The server now allows 30 anonymous music requests per IP address every ten
+minutes across those routes. It already cancels disconnected streams and stops
+stalled source work. Set an additional limit at the hosting provider's edge when
+you deploy.
 
 ## About viruses and infected phones
 
@@ -88,5 +90,5 @@ used for an account you care about.
 - [x] HTTP disabled for release builds.
 - [x] External music links checked against a small allowlist.
 - [ ] Upgrade the vulnerable dependency tree.
-- [ ] Add a production CORS allowlist.
-- [ ] Add public request rate limiting.
+- [x] Production CORS allowlist available through `MUSIC_ALLOWED_ORIGINS`.
+- [x] Anonymous music request limit added.

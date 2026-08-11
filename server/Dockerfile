@@ -10,6 +10,7 @@ COPY server/server.mjs ./server/server.mjs
 
 ENV MUSIC_HOST=0.0.0.0 \
     MUSIC_PORT=8787 \
+    NODE_ENV=production \
     MUSIC_LIBRARY_FILE=/data/music_library.json \
     MUSIC_PLAYLISTS_FILE=/data/playlists.json \
     MUSIC_USER_STATE_FILE=/data/user_state.json \
