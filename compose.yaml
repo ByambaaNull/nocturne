@@ -1,0 +1,15 @@
+services:
+  nocturne:
+    build:
+      context: .
+      dockerfile: server/Dockerfile
+    environment:
+      MUSIC_TOKEN: "${MUSIC_TOKEN:-}"
+      MUSIC_OWNER_NAME: ${MUSIC_OWNER_NAME:-Owner}
+      MUSIC_USERS_JSON: "${MUSIC_USERS_JSON:-}"
+      MUSIC_USER_STATE_FILE: /data/user_state.json
+    ports:
+      - "8787:8787"
+    restart: unless-stopped
+    volumes:
+      - ./server/runtime-data:/data
