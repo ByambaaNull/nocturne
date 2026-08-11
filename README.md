@@ -30,15 +30,16 @@ download references in the app's private storage on that one device. It is a
 good fit if this is only for you.
 
 Creating an account imports the current guest profile once. After that, the app
-keeps the same music-reference data both on your phone and on your server. It
-does not upload downloaded audio, private device paths, or temporary stream
-links. Signing in to an existing account does not merge the current guest
-profile into it.
+keeps the same music-reference data on your phone and on the Nocturne server
+instance that **you deploy and control**. There is no shared Nocturne cloud or
+someone else's server involved. It does not upload downloaded audio, private
+device paths, or temporary stream links. Signing in to an existing account does
+not merge the current guest profile into it.
 
-The server stores account details, password hashes, track references, play
-history, playlists, and recommendation signals. It does not store audio files.
-Account state is backed up daily by default; protect those backups the same way
-you would protect the main data file.
+That self-hosted server stores account details, password hashes, track
+references, play history, playlists, and recommendation signals. It does not
+store audio files. Account state is backed up daily by default; protect those
+backups the same way you would protect the main data file.
 
 ## Run it on your computer
 
@@ -82,9 +83,9 @@ npx eas-cli@latest build --platform ios --profile preview
 Android preview builds can be installed directly. iPhone installation needs an
 Apple Developer account and a registered device.
 
-Before making a public build, point the app at a secure HTTPS server. Guest mode
-and downloads stay on the device; online search, streaming, and account sync
-need the server running.
+Before making a public build, point the app at the secure HTTPS Nocturne server
+that you control. Guest mode and downloads stay on the device; online search,
+streaming, and account sync need that server running.
 
 ## Hosting the server
 
