@@ -9,3 +9,6 @@ server/data/
 server/music/
 server/cloud-data/
 .env
+
+.vercel
+.env*

@@ -30,16 +30,29 @@ references, plus small metadata needed for the library and recommendations.
 - There is no arbitrary file upload, code execution, audio upload, or audio
   forwarding endpoint.
 
+## Hosted setup
+
+Nocturne's hosted account API runs in your Vercel project. Its only database
+credential is a Supabase secret key stored as a Vercel environment variable.
+That key is not in the mobile app, the repository, or the Supabase browser
+client. The public Supabase roles have no privileges on Nocturne's tables; row
+level security is enabled as an additional barrier. Every API request is still
+checked against the signed-in account before any user data is read or changed.
+
+Account creation, sign-in, and anonymous recommendation requests are rate
+limited. Passwords are salted and hashed with scrypt, while sessions are stored
+only as hashes and expire after 30 days. A stolen database row therefore does
+not reveal a usable password or a live session token.
+
 ## Before public hosting
 
-1. Use HTTPS, set `MUSIC_ALLOWED_ORIGINS` to your exact web URL, and keep the
-   data volume or database private.
+1. Use HTTPS. If you later add a web client, set `NOCTURNE_ALLOWED_ORIGINS` to
+   that exact site URL. Keep the Supabase secret key in Vercel only.
 2. Put each platform-specific `EXPO_PUBLIC_YOUTUBE_*_API_KEY` under its own
    Android, iOS, or web restriction in Google Cloud. These keys are visible in
    their builds by design, so do not leave any of them unrestricted.
-3. Move the data API to a real database before using Vercel. Vercel function
-   storage is temporary; a Supabase database in your own account is the planned
-   durable store.
+3. Run [supabase/schema.sql](supabase/schema.sql) only in the Supabase project
+   you control. Keep the Data API public roles denied, as the schema does.
 4. Update the Expo and React Native dependency tree before public release.
    `npm audit --omit=dev --json` previously reported high and moderate issues.
    Do not use `npm audit fix --force`; update within a compatible Expo SDK,

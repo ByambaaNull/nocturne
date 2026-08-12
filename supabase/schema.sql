@@ -77,3 +77,5 @@ alter table public.nocturne_recommendation_profiles enable row level security;
 -- The service role is used only by the Vercel data API. No anon or
 -- authenticated browser/client role receives table privileges.
 grant select, insert, update, delete on all tables in schema public to service_role;
+revoke all on all tables in schema public from anon, authenticated;
+alter default privileges in schema public revoke all on tables from anon, authenticated;

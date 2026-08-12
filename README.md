@@ -83,12 +83,11 @@ Apple Developer account and registered device.
 
 ## Hosting your account data
 
-The included Node server is a local or single-server data API. Its JSON file is
-not suitable for Vercel because Vercel's function filesystem is temporary.
-Do not deploy the current `server/` folder to Vercel until it is switched to a
-real database.
+The deployable account-data API is in `api/index.mjs`. It is designed for
+Vercel and uses a database in your own Supabase project. The older `server/`
+folder is for local development only; its JSON file is not a Vercel database.
 
-The planned hosted layout is:
+The hosted layout is:
 
 ```text
 phone ── provider embeds / YouTube Data API
@@ -98,9 +97,19 @@ phone ── provider embeds / YouTube Data API
 
 That database must be in **your** Supabase project and connected to **your**
 Vercel project. It will hold only the account data listed above, never audio.
-The starter schema is in [supabase/schema.sql](supabase/schema.sql).
-Creating those projects requires you to approve their terms and provide the
-project values; no credentials are stored in this repository.
+The database schema is in [supabase/schema.sql](supabase/schema.sql). Apply it
+once in the Supabase SQL Editor, then add only these Vercel environment values:
+
+- `SUPABASE_URL` — your Supabase project URL.
+- `SUPABASE_SERVICE_ROLE_KEY` — a Supabase secret key, stored only in Vercel.
+
+The server key must never be placed in `.env`, an Expo build, Git, a screenshot,
+or a chat. Vercel keeps it server-side; the app only receives the public API
+address through `EXPO_PUBLIC_NOCTURNE_API_URL`.
+
+For a web build later, set `NOCTURNE_ALLOWED_ORIGINS` to the exact HTTPS site
+origin. Leave it unset for the native app: native requests have no browser
+origin header.
 
 For a private always-on self-hosted setup today, use the included Docker
 configuration with a persistent `/data` volume:
