@@ -1,78 +1,75 @@
 # Nocturne
 
-Nocturne is a small, personal music player for Android and iOS. I wanted a calm
-place to search, play, save, and come back to music without turning the app into
-a social network or a giant music library in the cloud.
+Nocturne is a personal Android and iOS music player with a private listening
+room feel. It keeps your taste, saved references, and playlists close to you
+without turning the app or your server into an audio-hosting service.
 
-This project is source-available for private, non-commercial use. Please read
-[LICENSE](LICENSE) before using or changing it.
+The project is source-available for private, non-commercial use. See
+[LICENSE](LICENSE).
 
-## What it can do
+## Where things live
 
-- Search supported YouTube music and open supported Spotify links.
-- Play online music without saving the audio in the account database.
-- Save a private offline copy on the phone when the source allows it.
-- Keep playing in the background, with lock-screen controls on a native build.
-- Build recommendations from what you actually play, like, and save.
-- Make playlists, reorder the queue, filter by genre, shuffle, repeat, and use a
-  sleep timer.
+The split is deliberate:
 
-Spotify playback uses Spotify's own embed when a direct permitted stream is not
-available. Nocturne does not download protected Spotify audio or bypass DRM.
-Only use music you are allowed to stream or save.
+- **Your phone** searches YouTube Music-category results, opens YouTube or
+  Spotify embeds, plays files already stored on that phone, and keeps guest
+  data locally.
+- **Your server** stores only account data: password hashes, session records,
+  public track references, likes, listening history, playlists, and
+  recommendation signals.
+
+Your server does **not** search providers, resolve audio, proxy audio, host
+audio, download audio, store device paths, or store temporary stream URLs.
+Online playback goes from the provider to the phone. A track reference may be
+saved to your account; the audio itself is not.
+
+Generic online downloading is intentionally unavailable. Use provider-approved
+offline options or add music files you own directly to your phone.
 
 ## Guest or account
 
-You do not need an account to use Nocturne.
+Guest mode needs no sign-in. Your history, likes, playlists, taste profile,
+and references remain in the app's private storage on that device.
 
-Guest mode keeps your listening history, likes, playlists, taste profile, and
-download references in the app's private storage on that one device. It is a
-good fit if this is only for you.
+Creating an account imports the current guest profile once. From then on, the
+same account data is kept on your phone and on **the server that you deploy and
+control**. Nothing is sent to an unrelated Nocturne server. Downloaded files,
+private device paths, and temporary provider links never sync. Signing in to
+an existing account does not merge the current guest profile into it.
 
-Creating an account imports the current guest profile once. After that, the app
-keeps the same music-reference data on your phone and on the Nocturne server
-instance that **you deploy and control**. There is no shared Nocturne cloud or
-someone else's server involved. It does not upload downloaded audio, private
-device paths, or temporary stream links. Signing in to an existing account does
-not merge the current guest profile into it.
+## Run locally
 
-That self-hosted server stores account details, password hashes, track
-references, play history, playlists, and recommendation signals. It does not
-store audio files. Account state is backed up daily by default; protect those
-backups the same way you would protect the main data file.
-
-## Run it on your computer
-
-You need Node.js 20.19.4 or newer. Online YouTube search and direct audio
-resolution also need Python and `yt-dlp`.
-
-Start the local music server:
+You need Node.js 20.19.4 or newer.
 
 ```powershell
 npm install
 npm run server
 ```
 
-In a second terminal, start the app:
+In a second terminal:
 
 ```powershell
 npm start
 ```
 
-Guest mode works without signing in. If you want an account while testing
-locally, use one of these server addresses in the account screen:
+For text search, copy `.env.example` to `.env` and set
+`EXPO_PUBLIC_YOUTUBE_API_KEY`. Restrict that Google Cloud key to this app's
+Android package and iOS bundle identifier. It is used on the phone, so it must
+be restricted rather than treated as a secret.
+
+For local account testing, use one of these server addresses in the account
+screen:
 
 - Android emulator: `http://10.0.2.2:8787`
-- iOS simulator: `http://localhost:8787`
-- A phone on the same Wi-Fi: `http://YOUR_COMPUTER_LAN_IP:8787`
+- iOS simulator or web: `http://localhost:8787`
+- Phone on the same Wi-Fi: `http://YOUR_COMPUTER_LAN_IP:8787`
 
-Use HTTP only for local development. A real phone build that connects over the
-internet needs an HTTPS server.
+Use HTTPS for any installed app connecting over the internet.
 
-## Install it on a phone
+## Install on a phone
 
-Expo Go is fine for checking the interface. Background playback and lock-screen
-controls need a native build.
+Expo Go is useful for interface checks. Native background playback and
+lock-screen controls need a native build.
 
 ```powershell
 npx eas-cli@latest login
@@ -81,52 +78,38 @@ npx eas-cli@latest build --platform ios --profile preview
 ```
 
 Android preview builds can be installed directly. iPhone installation needs an
-Apple Developer account and a registered device.
+Apple Developer account and registered device.
 
-Before making a public build, point the app at the secure HTTPS Nocturne server
-that you control. Guest mode and downloads stay on the device; online search,
-streaming, and account sync need that server running.
+## Hosting your account data
 
-## Hosting the server
+The included Node server is a local or single-server data API. Its JSON file is
+not suitable for Vercel because Vercel's function filesystem is temporary.
+Do not deploy the current `server/` folder to Vercel until it is switched to a
+real database.
 
-The service needs a normal long-running Node container because it resolves and
-proxies audio. Vercel is useful for the web preview, but not for this server.
-Use a container host such as Railway, Render, or Fly.io, keep the data volume
-private, and put HTTPS in front of it.
+The planned hosted layout is:
 
-Render users can use the included `render.yaml`. It creates one Docker web
-service in Singapore, checks `/health`, and attaches a 1 GB disk at `/data` for
-your user data and backups. Render requires a paid web service for persistent
-disks.
+```text
+phone ── provider embeds / YouTube Data API
+  │
+  └── your Vercel data API ── your Supabase database
+```
 
-If you use the web version, set `MUSIC_ALLOWED_ORIGINS` to its exact HTTPS URL
-(for example, `https://music.example.com`). Native Android and iOS apps do not
-need this setting.
+That database must be in **your** Supabase project and connected to **your**
+Vercel project. It will hold only the account data listed above, never audio.
+The starter schema is in [supabase/schema.sql](supabase/schema.sql).
+Creating those projects requires you to approve their terms and provide the
+project values; no credentials are stored in this repository.
 
-For a local Docker run:
+For a private always-on self-hosted setup today, use the included Docker
+configuration with a persistent `/data` volume:
 
 ```powershell
 docker compose up -d --build
 ```
 
-The account data and automatic snapshots live in `server/runtime-data` inside
-the mounted volume. Copy that volume somewhere safe if the listening history
-matters to you.
-
-Do not expose port `8787` directly to the public internet. The current
-deployment checklist is in [security_best_practices_report.md](security_best_practices_report.md).
-
-## A few useful settings
-
-- `YTDLP_PYTHON`: choose the Python command if `py` or `python3` is not right.
-- `YTDLP_COOKIES_FILE` or `YTDLP_EXTRACTOR_ARGS`: optional yt-dlp setup for
-  sources that require it. Never point this at a live browser profile.
-- `YOUTUBE_API_KEY`: optional. It makes text search more reliable when
-  anonymous yt-dlp search is limited.
-- `MUSIC_SOURCE_TIMEOUT_MS` and `MUSIC_STREAM_IDLE_TIMEOUT_MS`: change the
-  default 45-second source timeout and 60-second idle stream timeout.
-- `MUSIC_ALLOWED_ORIGINS`: a comma-separated list of web app URLs allowed to
-  call a production server. Leave it empty when you use native apps only.
+Set `MUSIC_ALLOWED_ORIGINS` to the exact HTTPS URL of a web build if you host
+one. Native applications do not send a browser origin header.
 
 ## Checks
 
@@ -135,18 +118,3 @@ npm run typecheck
 npm test
 npx expo-doctor
 ```
-
-## Older listener-key setup
-
-If you are moving from the first private version of this app, start the server
-once with your old key values. The app will then offer to convert that history
-to a normal username and password.
-
-```powershell
-$env:MUSIC_TOKEN = "the-existing-owner-key"
-$env:MUSIC_OWNER_NAME = "A.K.A"
-$env:MUSIC_USERS_JSON = '{"naraa":{"name":"Naraa","token":"the-existing-naraa-key"}}'
-npm run server
-```
-
-Those values are only for migration. They are not the usual sign-in method.

@@ -6,55 +6,29 @@ import {
   timingSafeEqual,
 } from "node:crypto";
 import {
-  createReadStream,
   existsSync,
   mkdirSync,
   readFileSync,
   readdirSync,
   renameSync,
-  statSync,
   unlinkSync,
   writeFileSync,
 } from "node:fs";
 import { createServer } from "node:http";
 import path from "node:path";
-import { spawn } from "node:child_process";
-import { Readable, Transform } from "node:stream";
-import { pipeline } from "node:stream/promises";
 import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const DATA_DIR = path.join(HERE, "data");
-const LIBRARY_FILE =
-  process.env.MUSIC_LIBRARY_FILE ||
-  path.join(DATA_DIR, "music_library.json");
-const PLAYLISTS_FILE =
-  process.env.MUSIC_PLAYLISTS_FILE ||
-  path.join(DATA_DIR, "playlists.json");
 const USER_STATE_FILE =
   process.env.MUSIC_USER_STATE_FILE ||
   path.join(DATA_DIR, "user_state.json");
-const MUSIC_DIR =
-  process.env.MUSIC_DIR || path.join(HERE, "music");
-const PYTHON =
-  process.env.YTDLP_PYTHON || (process.platform === "win32" ? "py" : "python3");
 const LEGACY_TOKEN = process.env.MUSIC_TOKEN || "change-me";
 const LEGACY_USERS_JSON = process.env.MUSIC_USERS_JSON || "";
 const LEGACY_OWNER_NAME = process.env.MUSIC_OWNER_NAME || "Owner";
 const HOST = process.env.MUSIC_HOST || "0.0.0.0";
 const PORT = Number(process.env.PORT || process.env.MUSIC_PORT || 8787);
-const YTDLP_COOKIES_FILE = process.env.YTDLP_COOKIES_FILE || "";
-const YTDLP_EXTRACTOR_ARGS = process.env.YTDLP_EXTRACTOR_ARGS || "";
-const YOUTUBE_API_KEY = process.env.YOUTUBE_API_KEY || "";
-const SOURCE_RESOLVE_TIMEOUT_MS = Math.max(
-  1_000,
-  Number(process.env.MUSIC_SOURCE_TIMEOUT_MS) || 45_000,
-);
-const SOURCE_STREAM_IDLE_TIMEOUT_MS = Math.max(
-  1_000,
-  Number(process.env.MUSIC_STREAM_IDLE_TIMEOUT_MS) || 60_000,
-);
 const USER_BACKUP_DIR =
   process.env.MUSIC_BACKUP_DIR ||
   path.join(path.dirname(USER_STATE_FILE), "backups");
@@ -72,14 +46,9 @@ const ALLOWED_WEB_ORIGINS = new Set(
     .map((origin) => origin.trim())
     .filter(Boolean),
 );
-const PUBLIC_MUSIC_REQUEST_LIMIT = 30;
-const PUBLIC_MUSIC_REQUEST_WINDOW_MS = 10 * 60 * 1000;
-const streamTickets = new Map();
-const onlineStreams = new Map();
 const loginFailures = new Map();
 const loginIpAttempts = new Map();
 const signupAttempts = new Map();
-const publicMusicAttempts = new Map();
 const scryptAsync = promisify(scryptCallback);
 
 const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
@@ -90,21 +59,6 @@ const SCRYPT_OPTIONS = {
   p: 1,
   maxmem: 64 * 1024 * 1024,
 };
-
-mkdirSync(path.dirname(LIBRARY_FILE), { recursive: true });
-mkdirSync(path.dirname(PLAYLISTS_FILE), { recursive: true });
-mkdirSync(MUSIC_DIR, { recursive: true });
-
-if (!existsSync(LIBRARY_FILE)) atomicWrite(LIBRARY_FILE, { tracks: {} });
-if (!existsSync(PLAYLISTS_FILE)) atomicWrite(PLAYLISTS_FILE, { playlists: {} });
-
-function readJson(file, fallback) {
-  try {
-    return JSON.parse(readFileSync(file, "utf8"));
-  } catch {
-    return structuredClone(fallback);
-  }
-}
 
 export function parseListenerAccounts(
   ownerToken,
@@ -479,37 +433,6 @@ export function isMusicSearchEntry(raw = {}) {
     : false;
 }
 
-function mapTrack(raw, id = raw.id, personal = {}) {
-  const localPath = String(raw.local_path || "");
-  const duration = Number(raw.duration || 0);
-  let bitrateKbps = Number(raw.bitrate_kbps || 0);
-  if (!bitrateKbps && duration > 0 && localPath && existsSync(localPath)) {
-    bitrateKbps = Math.round((statSync(localPath).size * 8) / duration / 1000);
-  }
-  return {
-    id,
-    title: raw.title || "Untitled",
-    artist: raw.artist || "Unknown artist",
-    source: raw.source || "local",
-    sourceUrl: raw.source_url || "",
-    duration,
-    addedAt: Number(raw.added_ts || 0),
-    liked: Boolean(personal.liked),
-    playCount: Number(personal.play_count || 0),
-    lastPlayed: Number(personal.last_played || 0),
-    downloaded: Boolean(localPath && existsSync(localPath)),
-    artworkUrl: raw.artwork_url || artworkUrl(raw.source_url || ""),
-    streamUrl: `/media/${encodeURIComponent(id)}`,
-    downloadUrl: `/media/${encodeURIComponent(id)}?download=1`,
-    fileExtension: "mp3",
-    genre: String(personal.genre || "").trim() || guessGenre(raw),
-    bitrateKbps,
-    onlineOnly: false,
-    embedUrl: "",
-    fallbackEmbedUrl: "",
-  };
-}
-
 const SAVED_SOURCE_HOSTS = new Set([
   "youtube.com",
   "www.youtube.com",
@@ -659,12 +582,6 @@ function mapSavedTrack(raw, id, personal = {}) {
   };
 }
 
-function library() {
-  const value = readJson(LIBRARY_FILE, { tracks: {} });
-  if (!value.tracks || typeof value.tracks !== "object") value.tracks = {};
-  return value;
-}
-
 function emptyListenerData() {
   return {
     tracks: {},
@@ -685,29 +602,11 @@ function freshUserState() {
 }
 
 function initialLegacyUserState() {
-  const tracks = Object.fromEntries(
-    Object.entries(library().tracks).map(([id, raw]) => [
-      id,
-      {
-        liked: Boolean(raw.liked || raw.favourite),
-        play_count: Number(raw.play_count || 0),
-        last_played: Number(raw.last_played || 0),
-        genre: guessGenre(raw),
-      },
-    ]),
-  );
-  const legacyPlaylists = readJson(PLAYLISTS_FILE, { playlists: {} });
   return {
     version: 1,
     users: {
       owner: {
         ...emptyListenerData(),
-        tracks,
-        playlists:
-          legacyPlaylists.playlists &&
-          typeof legacyPlaylists.playlists === "object"
-            ? legacyPlaylists.playlists
-            : {},
       },
     },
   };
@@ -846,19 +745,16 @@ function listenerData(value, listenerId) {
 // ponytail: synchronous atomic JSON is enough for one private server process;
 // move this state to a database before running multiple server replicas.
 function updateListenerTrack(listenerId, id, changes) {
-  const shared = library();
   const state = userState();
   const listener = listenerData(state, listenerId);
-  const raw = shared.tracks[id] || listener.saved_tracks[id];
+  const raw = listener.saved_tracks[id];
   if (!raw) return null;
   listener.tracks[id] = {
     ...(listener.tracks[id] || {}),
     ...changes,
   };
   atomicWrite(USER_STATE_FILE, state);
-  return shared.tracks[id]
-    ? mapTrack(raw, id, listener.tracks[id])
-    : mapSavedTrack(raw, id, listener.tracks[id]);
+  return mapSavedTrack(raw, id, listener.tracks[id]);
 }
 
 function allTracks(query = "", listenerId = "owner") {
@@ -866,14 +762,10 @@ function allTracks(query = "", listenerId = "owner") {
   const state = userState();
   const listener = listenerData(state, listenerId);
   const personal = listener.tracks;
-  return [
-    ...Object.entries(library().tracks).map(([id, track]) =>
-      mapTrack(track, id, personal[id]),
-    ),
-    ...Object.entries(listener.saved_tracks).map(([id, track]) =>
+  return Object.entries(listener.saved_tracks)
+    .map(([id, track]) =>
       mapSavedTrack(track, id, personal[id]),
-    ),
-  ]
+    )
     .filter(
       (track) =>
         !needle ||
@@ -884,8 +776,6 @@ function allTracks(query = "", listenerId = "owner") {
 
 function personalTrack(value, listenerId, id) {
   const listener = listenerData(value, listenerId);
-  const shared = library().tracks[id];
-  if (shared) return mapTrack(shared, id, listener.tracks[id]);
   const saved = listener.saved_tracks[id];
   return saved ? mapSavedTrack(saved, id, listener.tracks[id]) : null;
 }
@@ -1168,13 +1058,12 @@ export function buildRecommendationSeeds(
   };
 }
 
-export async function buildRecommendationFeed(
+export function buildRecommendationFeed(
   tracks = [],
   rawProfile = {},
-  search = remoteSearch,
   nowSeconds = Date.now() / 1000,
 ) {
-  const { basedOn, profile, seeds } = buildRecommendationSeeds(
+  const { basedOn, seeds } = buildRecommendationSeeds(
     tracks,
     rawProfile,
     nowSeconds,
@@ -1196,47 +1085,18 @@ export async function buildRecommendationFeed(
     };
   }
 
-  const recent = new Set(
-    profile.recentSourceUrls.map((value) => value.toLocaleLowerCase()),
-  );
-  const used = new Set(recent);
-  const results = await Promise.allSettled(
-    seeds.map((seed) => search(seed.query)),
-  );
-  const sections = seeds.map((seed, index) => {
-    const found =
-      results[index].status === "fulfilled" ? results[index].value : [];
-    const items = [];
-    for (const track of Array.isArray(found) ? found : []) {
-      if (!isLikelyMusicResult(track)) continue;
-      const sourceUrl = String(track?.sourceUrl || "");
-      const key = sourceUrl.toLocaleLowerCase();
-      if (!sourceUrl || used.has(key)) continue;
-      used.add(key);
-      items.push({
-        ...track,
-        genre:
-          track.genre && track.genre !== "Other"
-            ? track.genre
-            : seed.fallbackGenre || seed.genre,
-        reason: seed.reason,
-      });
-      if (items.length === 4) break;
-    }
-    return {
+  return {
+    generatedAt: Math.round(nowSeconds * 1000),
+    basedOn,
+    sections: seeds.map((seed) => ({
       id: seed.id,
       title: seed.title,
       subtitle: seed.subtitle,
       genre: seed.genre,
-      tracks: items,
-    };
-  });
-  const availableSections = sections.filter((section) => section.tracks.length);
-
-  return {
-    generatedAt: Math.round(nowSeconds * 1000),
-    basedOn,
-    sections: availableSections.length ? availableSections : sections,
+      query: seed.query,
+      reason: seed.reason,
+      tracks: [],
+    })),
   };
 }
 
@@ -1329,622 +1189,8 @@ function sessionFor(req) {
   return { sessionHash, session, user, userId: session.userId };
 }
 
-function validStreamTicket(ticket, trackId) {
-  const value = streamTickets.get(ticket);
-  if (!value || value.trackId !== trackId || value.expiresAt < Date.now()) {
-    if (ticket) streamTickets.delete(ticket);
-    return false;
-  }
-  return true;
-}
-
-export function parseRange(header, size) {
-  if (!header) return null;
-  const match = /^bytes=(\d*)-(\d*)$/.exec(header);
-  if (!match || (!match[1] && !match[2])) return { invalid: true };
-  let start;
-  let end;
-  if (!match[1]) {
-    const suffix = Number(match[2]);
-    if (!Number.isInteger(suffix) || suffix <= 0) return { invalid: true };
-    start = Math.max(0, size - suffix);
-    end = size - 1;
-  } else {
-    start = Number(match[1]);
-    end = match[2] ? Number(match[2]) : size - 1;
-  }
-  if (
-    !Number.isInteger(start) ||
-    !Number.isInteger(end) ||
-    start < 0 ||
-    start >= size ||
-    end < start
-  ) {
-    return { invalid: true };
-  }
-  return { start, end: Math.min(end, size - 1) };
-}
-
-function streamTrack(req, res, id, asDownload) {
-  const value = library();
-  const track = value.tracks[id];
-  const file = track?.local_path;
-  if (!file || !existsSync(file)) {
-    json(res, 404, { error: "Audio file is not available" });
-    return;
-  }
-  const size = statSync(file).size;
-  const range = parseRange(req.headers.range, size);
-  if (range?.invalid) {
-    res.writeHead(416, {
-      "Content-Range": `bytes */${size}`,
-    });
-    res.end();
-    return;
-  }
-  const start = range?.start ?? 0;
-  const end = range?.end ?? size - 1;
-  const headers = {
-    "Accept-Ranges": "bytes",
-    "Content-Length": end - start + 1,
-    "Content-Type": "audio/mpeg",
-  };
-  if (range) headers["Content-Range"] = `bytes ${start}-${end}/${size}`;
-  if (asDownload) {
-    const filename = `${String(track.title || id).replace(/[^\p{L}\p{N} ._-]/gu, "")}.mp3`;
-    headers["Content-Disposition"] =
-      `attachment; filename*=UTF-8''${encodeURIComponent(filename)}`;
-  }
-  res.writeHead(range ? 206 : 200, headers);
-  if (req.method === "HEAD") {
-    res.end();
-    return;
-  }
-  createReadStream(file, { start, end }).pipe(res);
-}
-
-export function selectOnlineFormat(data) {
-  const info = Array.isArray(data.entries)
-    ? data.entries.find(Boolean)
-    : data;
-  const candidates = [
-    ...(Array.isArray(info?.requested_downloads)
-      ? info.requested_downloads
-      : []),
-    info,
-  ].filter(Boolean);
-  const extensionFor = (item) => {
-    const declared = String(item?.ext || "").toLocaleLowerCase();
-    if (["m4a", "mp4"].includes(declared)) return "m4a";
-    try {
-      const pathname = new URL(String(item?.url || "")).pathname.toLocaleLowerCase();
-      return /\.(m4a|mp4)$/.test(pathname) ? "m4a" : "";
-    } catch {
-      return "";
-    }
-  };
-  const format = candidates.find(
-    (item) => item?.url && extensionFor(item) === "m4a",
-  );
-  const mediaUrl = String(format?.url || info?.url || "");
-  if (!format || !/^https?:\/\//i.test(mediaUrl)) {
-    throw new Error("No playable online audio stream was found");
-  }
-  return {
-    info,
-    mediaUrl,
-    headers: format?.http_headers || info?.http_headers || {},
-    fileExtension: "m4a",
-    contentType: "audio/mp4",
-  };
-}
-
-const ONLINE_STREAM_TTL_MS = 3 * 60 * 60 * 1000;
-
-function canonicalOnlineSourceUrl(value) {
-  try {
-    return publicSourceUrl(String(value || ""));
-  } catch {
-    return String(value || "").trim();
-  }
-}
-
-export function registerOnlineStream(raw, now = Date.now()) {
-  const mediaUrl = String(raw?.mediaUrl || "");
-  const sourceUrl = canonicalOnlineSourceUrl(raw?.sourceUrl);
-  if (!/^https?:\/\//i.test(mediaUrl) || !sourceUrl) {
-    throw new Error("No playable online audio stream was found");
-  }
-  if (raw?.fileExtension !== "m4a") {
-    throw new Error("Online audio must use a mobile-compatible M4A stream");
-  }
-  const id = randomUUID();
-  const ticket = randomUUID();
-  const trackId = savedTrackId(sourceUrl);
-  const expiresAt = now + ONLINE_STREAM_TTL_MS;
-  onlineStreams.set(id, {
-    mediaUrl,
-    headers: raw.headers || {},
-    ticket,
-    expiresAt,
-    contentType: raw.contentType || "audio/mp4",
-    fileExtension: "m4a",
-    trackId,
-  });
-  for (const [key, item] of onlineStreams) {
-    if (item.expiresAt < now) onlineStreams.delete(key);
-  }
-  const streamUrl = `/online/${id}?ticket=${encodeURIComponent(ticket)}`;
-  return {
-    id: trackId,
-    title: raw.title || "Untitled",
-    artist: raw.artist || "Unknown artist",
-    source: raw.source === "spotify" ? "spotify" : "youtube",
-    sourceUrl,
-    duration: Number(raw.duration || 0),
-    addedAt: now / 1000,
-    liked: false,
-    playCount: 0,
-    lastPlayed: 0,
-    downloaded: false,
-    artworkUrl: raw.artworkUrl || artworkUrl(sourceUrl),
-    streamUrl,
-    downloadUrl: `${streamUrl}&download=1`,
-    fileExtension: "m4a",
-    genre: raw.genre || "Other",
-    bitrateKbps: Math.round(Number(raw.bitrateKbps || 0)),
-    onlineOnly: true,
-    embedUrl: "",
-    fallbackEmbedUrl: raw.fallbackEmbedUrl || "",
-  };
-}
-
-function requestAbortSignal(req, res) {
-  const controller = new AbortController();
-  const cancel = () => controller.abort();
-  req.once("aborted", cancel);
-  res.once("close", () => {
-    if (!res.writableEnded) cancel();
-  });
-  return controller.signal;
-}
-
-function sourceSignal(signal, timeoutMs) {
-  const timeout = AbortSignal.timeout(timeoutMs);
-  return signal ? AbortSignal.any([signal, timeout]) : timeout;
-}
-
-async function streamOnline(req, res, id, ticket, asDownload) {
-  const item = onlineStreams.get(id);
-  if (!item || item.ticket !== ticket) {
-    json(res, 401, { error: "Invalid online stream ticket" });
-    return;
-  }
-  if (item.expiresAt < Date.now()) {
-    onlineStreams.delete(id);
-    json(res, 410, { error: "Online stream expired; tap the song again" });
-    return;
-  }
-  const headers = {};
-  for (const [name, value] of Object.entries(item.headers)) {
-    if (
-      typeof value === "string" &&
-      !["accept-encoding", "content-length", "host", "range"].includes(
-        name.toLocaleLowerCase(),
-      )
-    ) {
-      headers[name] = value;
-    }
-  }
-  if (req.headers.range) headers.Range = req.headers.range;
-  const controller = new AbortController();
-  let idleTimer;
-  const refreshIdleTimeout = () => {
-    clearTimeout(idleTimer);
-    idleTimer = setTimeout(() => {
-      controller.abort(new Error("Online music source stalled"));
-    }, SOURCE_STREAM_IDLE_TIMEOUT_MS);
-    idleTimer.unref?.();
-  };
-  const cancel = () => controller.abort();
-  const cancelIfDisconnected = () => {
-    if (!res.writableEnded) cancel();
-  };
-  req.once("aborted", cancel);
-  res.once("close", cancelIfDisconnected);
-  try {
-    refreshIdleTimeout();
-    const upstream = await fetch(item.mediaUrl, {
-      headers,
-      method: req.method,
-      redirect: "follow",
-      signal: controller.signal,
-    });
-    refreshIdleTimeout();
-    if (!upstream.ok && upstream.status !== 206) {
-      await upstream.body?.cancel();
-      json(res, 502, { error: `Online source returned ${upstream.status}` });
-      return;
-    }
-    const responseHeaders = {
-      "Cache-Control": "private, no-store",
-      "Content-Type":
-        upstream.headers.get("content-type") || item.contentType,
-      "X-Content-Type-Options": "nosniff",
-    };
-    for (const name of ["accept-ranges", "content-length", "content-range"]) {
-      const value = upstream.headers.get(name);
-      if (value) responseHeaders[name.replace(/\b\w/g, (letter) => letter.toUpperCase())] = value;
-    }
-    if (asDownload) {
-      const filename = `${item.trackId}.${item.fileExtension}`;
-      responseHeaders["Content-Disposition"] =
-        `attachment; filename="${filename}"; filename*=UTF-8''${encodeURIComponent(filename)}`;
-    }
-    res.writeHead(upstream.status, responseHeaders);
-    if (req.method === "HEAD" || !upstream.body) {
-      res.end();
-      return;
-    }
-    const idleGuard = new Transform({
-      transform(chunk, encoding, callback) {
-        refreshIdleTimeout();
-        callback(null, chunk);
-      },
-    });
-    await pipeline(Readable.fromWeb(upstream.body), idleGuard, res, {
-      signal: controller.signal,
-    });
-  } finally {
-    clearTimeout(idleTimer);
-    req.off("aborted", cancel);
-    res.off("close", cancelIfDisconnected);
-  }
-}
-
-function cancelledError() {
-  const error = new Error("Music source request cancelled");
-  error.name = "AbortError";
-  return error;
-}
-
-export function run(
-  command,
-  args,
-  { timeoutMs = SOURCE_RESOLVE_TIMEOUT_MS, signal, ...options } = {},
-) {
-  return new Promise((resolve, reject) => {
-    if (signal?.aborted) {
-      reject(cancelledError());
-      return;
-    }
-    const child = spawn(command, args, {
-      ...options,
-      env: { ...process.env, PYTHONIOENCODING: "utf-8", ...options.env },
-      windowsHide: true,
-    });
-    let stdout = "";
-    let stderr = "";
-    let settled = false;
-    const finish = (error, value) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      signal?.removeEventListener("abort", cancel);
-      if (error) reject(error);
-      else resolve(value);
-    };
-    const terminate = (error) => {
-      try {
-        child.kill("SIGKILL");
-      } catch {
-        // The process may already have exited.
-      }
-      finish(error);
-    };
-    const cancel = () => terminate(cancelledError());
-    const timer = setTimeout(
-      () => terminate(new HttpError(504, "Music source timed out; try again")),
-      timeoutMs,
-    );
-    timer.unref?.();
-    signal?.addEventListener("abort", cancel, { once: true });
-    child.stdout.on("data", (chunk) => {
-      stdout += chunk.toString();
-      if (stdout.length > 8_000_000) {
-        terminate(new Error("Music source output exceeded 8 MB"));
-      }
-    });
-    child.stderr.on("data", (chunk) => {
-      stderr += chunk.toString();
-      if (stderr.length > 1_000_000) stderr = stderr.slice(-1_000_000);
-    });
-    child.once("error", (error) => finish(error));
-    child.once("close", (code) => {
-      if (code === 0) finish(null, { stdout, stderr });
-      else finish(new Error(stderr.trim() || `Process exited with code ${code}`));
-    });
-  });
-}
-
-async function spotifyMetadata(query, signal) {
-  let parsed;
-  try {
-    parsed = new URL(query);
-  } catch {
-    return null;
-  }
-  if (parsed.hostname !== "open.spotify.com") return null;
-  const response = await fetch(
-    `https://open.spotify.com/oembed?url=${encodeURIComponent(query)}`,
-    { signal: sourceSignal(signal, 10_000) },
-  );
-  if (!response.ok) throw new Error("Spotify link could not be resolved");
-  return response.json();
-}
-
-async function resolveSpotify(query, signal) {
-  const data = await spotifyMetadata(query, signal);
-  return data?.title || query;
-}
-
-async function remoteSearch(query, signal) {
-  const spotify = await spotifyMetadata(query, signal);
-  if (spotify) {
-    return [
-      {
-        id: `spotify_${hashId(query)}`,
-        title: spotify.title || "Spotify track",
-        artist: "Spotify",
-        duration: 0,
-        sourceUrl: query,
-        artworkUrl: spotify.thumbnail_url || "",
-        genre: guessGenre({ title: spotify.title }),
-      },
-    ];
-  }
-  const directYoutubeId = youtubeId(query);
-  if (directYoutubeId) {
-    const response = await fetch(
-      `https://www.youtube.com/oembed?format=json&url=${encodeURIComponent(query)}`,
-      { signal: sourceSignal(signal, 10_000) },
-    );
-    const data = response.ok ? await response.json() : {};
-    const result = {
-      id: directYoutubeId,
-      title: data.title || "YouTube video",
-      artist: data.author_name || "YouTube",
-      duration: 0,
-      sourceUrl: query,
-      artworkUrl:
-        data.thumbnail_url ||
-        `https://i.ytimg.com/vi/${directYoutubeId}/hqdefault.jpg`,
-      genre: guessGenre({
-        title: data.title,
-        artist: data.author_name,
-      }),
-    };
-    if (!isLikelyMusicResult(result)) {
-      throw new HttpError(400, "That YouTube link is not music");
-    }
-    return [result];
-  }
-  const musicQuery = /\b(?:music|song|audio|lyrics?|album|artist|remix|soundtrack|ost)\b/i.test(
-    query,
-  )
-    ? query
-    : `${query} music`;
-  if (YOUTUBE_API_KEY) {
-    const response = await fetch(
-      "https://www.googleapis.com/youtube/v3/search?" +
-        new URLSearchParams({
-          part: "snippet",
-          type: "video",
-          videoEmbeddable: "true",
-          videoCategoryId: "10",
-          maxResults: "20",
-          q: musicQuery,
-          key: YOUTUBE_API_KEY,
-        }),
-      { signal: sourceSignal(signal, 10_000) },
-    );
-    if (!response.ok) {
-      throw new Error(`YouTube search returned ${response.status}`);
-    }
-    const data = await response.json();
-    return (data.items || [])
-      .map((item) => ({
-        id: item.id.videoId,
-        title: item.snippet.title || "Untitled",
-        artist: item.snippet.channelTitle || "YouTube",
-        duration: 0,
-        sourceUrl: `https://www.youtube.com/watch?v=${item.id.videoId}`,
-        artworkUrl:
-          item.snippet.thumbnails?.high?.url ||
-          item.snippet.thumbnails?.default?.url ||
-          "",
-        genre: guessGenre({
-          title: item.snippet.title,
-          artist: item.snippet.channelTitle,
-        }),
-      }))
-      .filter(isLikelyMusicResult)
-      .slice(0, 8);
-  }
-  const resolved = await resolveSpotify(query, signal);
-  const target = /^https?:\/\//.test(resolved)
-    ? resolved
-    : `ytsearch16:${musicQuery}`;
-  const { stdout } = await run(
-    PYTHON,
-    [
-      "-m",
-      "yt_dlp",
-      "--dump-single-json",
-      "--skip-download",
-      "--no-warnings",
-      target,
-    ],
-    { signal },
-  );
-  const data = JSON.parse(stdout);
-  const entries = Array.isArray(data.entries) ? data.entries : [data];
-  return entries
-    .filter(Boolean)
-    .filter(isMusicSearchEntry)
-    .map((entry) => {
-      const id = entry.id || youtubeId(entry.webpage_url || "");
-      const sourceUrl =
-        entry.webpage_url ||
-        (id ? `https://www.youtube.com/watch?v=${id}` : entry.url || "");
-      return {
-        id: String(id || hashId(sourceUrl || entry.title || randomUUID())),
-        title: entry.title || "Untitled",
-        artist: entry.artist || entry.uploader || entry.channel || "Unknown artist",
-        duration: Number(entry.duration || 0),
-        sourceUrl,
-        artworkUrl: artworkUrl(sourceUrl),
-        genre: guessGenre(entry),
-      };
-    })
-    .filter(isLikelyMusicResult)
-    .slice(0, 8);
-}
-
-function embedTrack({
-  title,
-  artist,
-  source,
-  sourceUrl,
-  artwork,
-  embedUrl,
-  duration = 0,
-  genre = "",
-}) {
-  const canonicalSourceUrl = canonicalOnlineSourceUrl(sourceUrl);
-  return {
-    id: savedTrackId(canonicalSourceUrl),
-    title: title || "Untitled",
-    artist: artist || "Unknown artist",
-    source,
-    sourceUrl: canonicalSourceUrl,
-    duration: Number(duration || 0),
-    addedAt: Date.now() / 1000,
-    liked: false,
-    playCount: 0,
-    lastPlayed: 0,
-    downloaded: false,
-    artworkUrl: artwork || artworkUrl(sourceUrl),
-    streamUrl: "",
-    downloadUrl: "",
-    fileExtension: "",
-    genre: genre || "Other",
-    bitrateKbps: 0,
-    onlineOnly: true,
-    embedUrl,
-    fallbackEmbedUrl: embedUrl,
-  };
-}
-
-async function resolveOnlineTrack(query, fallback = {}, signal) {
-  const spotify = await spotifyMetadata(query, signal);
-  try {
-    const lookup = spotify?.title || query;
-    const target = /^https?:\/\//.test(lookup)
-      ? lookup
-      : `ytsearch1:${lookup}`;
-    const args = [
-      "-m",
-      "yt_dlp",
-      "--no-playlist",
-      "--format",
-      "bestaudio[ext=m4a]",
-      "--dump-single-json",
-      "--skip-download",
-      "--no-warnings",
-      ...(YTDLP_COOKIES_FILE && existsSync(YTDLP_COOKIES_FILE)
-        ? ["--cookies", YTDLP_COOKIES_FILE]
-        : []),
-      ...(YTDLP_EXTRACTOR_ARGS
-        ? ["--extractor-args", YTDLP_EXTRACTOR_ARGS]
-        : []),
-      target,
-    ];
-    const { stdout } = await run(PYTHON, args, { signal });
-    const { info, mediaUrl, headers, fileExtension, contentType } = selectOnlineFormat(
-      JSON.parse(stdout),
-    );
-    const sourceUrl = spotify
-      ? query
-      : info.webpage_url || info.original_url || query;
-    return registerOnlineStream({
-      mediaUrl,
-      headers,
-      fileExtension,
-      contentType,
-      title: spotify?.title || info.title || "Untitled",
-      artist:
-        info.artist || info.uploader || info.channel || "Unknown artist",
-      source: spotify ? "spotify" : "youtube",
-      sourceUrl,
-      duration: Number(info.duration || 0),
-      artworkUrl:
-        spotify?.thumbnail_url || info.thumbnail || artworkUrl(sourceUrl),
-      genre: fallback.genre || guessGenre(info),
-      bitrateKbps: Math.round(Number(info.abr || info.tbr || 0)),
-      fallbackEmbedUrl: spotify
-        ? spotify.iframe_url
-        : youtubeId(sourceUrl)
-          ? `https://www.youtube.com/embed/${youtubeId(sourceUrl)}?autoplay=1&playsinline=1`
-          : "",
-    });
-  } catch (error) {
-    if (spotify) {
-      return embedTrack({
-        title: spotify.title,
-        artist: "Spotify",
-        source: "spotify",
-        sourceUrl: query,
-        artwork: spotify.thumbnail_url,
-        embedUrl: spotify.iframe_url,
-        genre: fallback.genre,
-      });
-    }
-    const id = youtubeId(query);
-    if (!id) throw error;
-    return embedTrack({
-      title: fallback.title || "YouTube",
-      artist: fallback.artist || "YouTube",
-      source: "youtube",
-      sourceUrl: query,
-      artwork: fallback.artworkUrl || artworkUrl(query),
-      embedUrl:
-        `https://www.youtube.com/embed/${id}` +
-        "?autoplay=1&playsinline=1",
-      duration: fallback.duration,
-      genre: fallback.genre,
-    });
-  }
-}
-
 function clientIp(req) {
   return req.socket.remoteAddress || "unknown";
-}
-
-function allowPublicMusicRequest(req, res) {
-  if (sessionFor(req)) return true;
-  const retry = retryAfter(
-    publicMusicAttempts,
-    clientIp(req),
-    PUBLIC_MUSIC_REQUEST_LIMIT,
-    PUBLIC_MUSIC_REQUEST_WINDOW_MS,
-  );
-  if (retry) {
-    rateLimited(res, retry);
-    return false;
-  }
-  recordAttempt(publicMusicAttempts, clientIp(req), PUBLIC_MUSIC_REQUEST_WINDOW_MS);
-  return true;
 }
 
 function guestCount(value, maximum = 10_000) {
@@ -1972,7 +1218,6 @@ function importGuestProfile(user, raw, userId, now = Date.now() / 1000) {
     throw new HttpError(400, "Guest data is invalid");
   }
 
-  const shared = library().tracks;
   const trackIds = new Map();
   for (const item of raw.tracks) {
     if (!item || typeof item !== "object" || Array.isArray(item)) {
@@ -1983,19 +1228,16 @@ function importGuestProfile(user, raw, userId, now = Date.now() / 1000) {
       throw new HttpError(400, "Guest track identifier is invalid");
     }
 
-    let id = localId;
-    if (!shared[id]) {
-      const metadata = savedTrackMetadata(item);
-      id = savedTrackId(metadata.source_url);
-      const existing = user.saved_tracks[id];
-      user.saved_tracks[id] = {
-        ...metadata,
-        added_ts: Math.min(
-          Number(existing?.added_ts || guestTimestamp(item.addedAt, now) || now),
-          now,
-        ),
-      };
-    }
+    const metadata = savedTrackMetadata(item);
+    const id = savedTrackId(metadata.source_url);
+    const existing = user.saved_tracks[id];
+    user.saved_tracks[id] = {
+      ...metadata,
+      added_ts: Math.min(
+        Number(existing?.added_ts || guestTimestamp(item.addedAt, now) || now),
+        now,
+      ),
+    };
     trackIds.set(localId, id);
 
     const current = user.tracks[id] || {};
@@ -2209,40 +1451,6 @@ function createPlaylist(name, listenerId) {
   return playlistSummary(listener.playlists[id], id);
 }
 
-async function searchMusic(req, res, url) {
-  const query = (url.searchParams.get("q") || "").trim();
-  if (!query) {
-    json(res, 400, { error: "Enter a song, artist, YouTube URL, or Spotify URL" });
-    return;
-  }
-  json(res, 200, {
-    results: await remoteSearch(query, requestAbortSignal(req, res)),
-  });
-}
-
-async function resolveMusic(req, res) {
-  const data = await body(req);
-  const query = String(data.query || "").trim();
-  if (!query) {
-    json(res, 400, {
-      error: "A song, artist, YouTube URL, or Spotify URL is required",
-    });
-    return;
-  }
-  const resolvedTrack = await resolveOnlineTrack(
-    query,
-    {
-      title: String(data.title || "").trim(),
-      artist: String(data.artist || "").trim(),
-      artworkUrl: String(data.artworkUrl || "").trim(),
-      duration: Number(data.duration || 0),
-      genre: cleanText(data.genre, 40),
-    },
-    requestAbortSignal(req, res),
-  );
-  json(res, 201, { track: resolvedTrack });
-}
-
 async function recommendGuestMusic(req, res) {
   const data = await body(req, 512 * 1024);
   const tracks = guestTasteTracks(data.tracks);
@@ -2255,16 +1463,7 @@ async function recommendGuestMusic(req, res) {
     recentArtists: recent.map((track) => track.artist),
     recentGenres: recent.map((track) => track.genre),
   });
-  const signal = requestAbortSignal(req, res);
-  json(
-    res,
-    200,
-    await buildRecommendationFeed(
-      tracks,
-      profile,
-      (query) => remoteSearch(query, signal),
-    ),
-  );
+  json(res, 200, buildRecommendationFeed(tracks, profile));
 }
 
 async function route(req, res) {
@@ -2294,8 +1493,7 @@ async function route(req, res) {
   if (pathname === "/health" && req.method === "GET") {
     json(res, 200, {
       ok: true,
-      tracks: Object.keys(library().tracks).length,
-      library: "standalone",
+      service: "user-data",
     });
     return;
   }
@@ -2310,47 +1508,8 @@ async function route(req, res) {
     return;
   }
 
-  if (pathname === "/api/search" && req.method === "GET") {
-    if (!allowPublicMusicRequest(req, res)) return;
-    await searchMusic(req, res, url);
-    return;
-  }
-
-  if (pathname === "/api/online" && req.method === "POST") {
-    if (!allowPublicMusicRequest(req, res)) return;
-    await resolveMusic(req, res);
-    return;
-  }
-
   if (pathname === "/api/guest/recommendations" && req.method === "POST") {
-    if (!allowPublicMusicRequest(req, res)) return;
     await recommendGuestMusic(req, res);
-    return;
-  }
-
-  const media = /^\/media\/([a-zA-Z0-9_-]+)$/.exec(pathname);
-  if (media && ["GET", "HEAD"].includes(req.method)) {
-    const mediaAuth = sessionFor(req);
-    if (
-      (!mediaAuth || mediaAuth.session.legacy) &&
-      !validStreamTicket(url.searchParams.get("ticket") || "", media[1])
-    ) {
-      json(res, 401, { error: "Invalid or expired stream ticket" });
-      return;
-    }
-    streamTrack(req, res, media[1], url.searchParams.get("download") === "1");
-    return;
-  }
-
-  const online = /^\/online\/([a-f0-9-]+)$/.exec(pathname);
-  if (online && ["GET", "HEAD"].includes(req.method)) {
-    await streamOnline(
-      req,
-      res,
-      online[1],
-      url.searchParams.get("ticket") || "",
-      url.searchParams.get("download") === "1",
-    );
     return;
   }
 
@@ -2459,9 +1618,8 @@ async function route(req, res) {
     const data = await body(req);
     const state = userState();
     const personal = listenerData(state, listener.id);
-    const shared = library();
     const current = personal.tracks[play[1]] || {};
-    const raw = shared.tracks[play[1]] || personal.saved_tracks[play[1]];
+    const raw = personal.saved_tracks[play[1]];
     let played;
     if (raw) {
       personal.tracks[play[1]] = {
@@ -2469,9 +1627,7 @@ async function route(req, res) {
         play_count: Number(current.play_count || 0) + 1,
         last_played: Date.now() / 1000,
       };
-      played = shared.tracks[play[1]]
-        ? mapTrack(raw, play[1], personal.tracks[play[1]])
-        : mapSavedTrack(raw, play[1], personal.tracks[play[1]]);
+      played = mapSavedTrack(raw, play[1], personal.tracks[play[1]]);
     } else {
       const metadata = savedTrackMetadata(data);
       if (savedTrackId(metadata.source_url) !== play[1]) {
@@ -2502,26 +1658,6 @@ async function route(req, res) {
     return;
   }
 
-  const ticket = /^\/api\/tracks\/([a-zA-Z0-9_-]+)\/ticket$/.exec(pathname);
-  if (ticket && req.method === "POST") {
-    if (!library().tracks[ticket[1]]) {
-      json(res, 404, { error: "Track not found" });
-      return;
-    }
-    for (const [key, item] of streamTickets) {
-      if (item.expiresAt < Date.now()) streamTickets.delete(key);
-    }
-    const value = randomUUID();
-    streamTickets.set(value, {
-      trackId: ticket[1],
-      expiresAt: Date.now() + 12 * 60 * 60 * 1000,
-    });
-    json(res, 201, {
-      url: `/media/${ticket[1]}?ticket=${encodeURIComponent(value)}`,
-    });
-    return;
-  }
-
   if (
     pathname === "/api/recommendations" &&
     ["GET", "POST"].includes(req.method)
@@ -2532,16 +1668,7 @@ async function route(req, res) {
     }
     const state = userState();
     const profile = listenerData(state, listener.id).recommendations;
-    const signal = requestAbortSignal(req, res);
-    json(
-      res,
-      200,
-      await buildRecommendationFeed(
-        allTracks("", listener.id),
-        profile,
-        (query) => remoteSearch(query, signal),
-      ),
-    );
+    json(res, 200, buildRecommendationFeed(allTracks("", listener.id), profile));
     return;
   }
 
@@ -2590,7 +1717,7 @@ async function route(req, res) {
     const item = personal.playlists[playlistTracks[1]];
     if (
       !item ||
-      (!library().tracks[trackId] && !personal.saved_tracks[trackId])
+      !personal.saved_tracks[trackId]
     ) {
       json(res, 404, { error: "Playlist or track not found" });
       return;
@@ -2675,10 +1802,8 @@ export const server = createServer((req, res) => {
 if (path.resolve(process.argv[1] || "") === fileURLToPath(import.meta.url)) {
   const accountCount = Object.keys(userState().users).length;
   server.listen(PORT, HOST, () => {
-    console.log(`Nocturne broker is listening on http://${HOST}:${PORT}`);
-    console.log(`Library: ${LIBRARY_FILE}`);
+    console.log(`Nocturne data server is listening on http://${HOST}:${PORT}`);
     console.log(`Listener state: ${USER_STATE_FILE}`);
     console.log(`Accounts: ${accountCount}`);
-    console.log(`Audio: ${MUSIC_DIR}`);
   });
 }

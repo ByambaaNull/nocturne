@@ -1,94 +1,54 @@
 # Security notes
 
-Checked: 2026-08-11
+Checked: 2026-08-12
 
-This is a practical release checklist, not a promise that software can make a
-compromised phone safe. The aim is simple: keep the app from accepting unsafe
-files, leaking private account details, or becoming an easy target when it goes
-online.
+This is a practical release checklist. It does not claim that an app can make a
+phone already controlled by malware safe. The goal is to keep Nocturne from
+accepting unsafe data, leaking account information, or turning your server
+into an audio relay.
 
-## What looks good
+## What changed
 
-- No passwords, API keys, account data, downloads, or server runtime files are
-  included in the public repository.
-- There is no file-upload or file-execution feature. The server only accepts
-  public HTTPS YouTube and Spotify references and drops local paths, raw audio
-  URLs, and stream headers before saving anything.
-- Passwords are salted and hashed with scrypt. Session tokens are short-lived
-  and only their SHA-256 digests are kept on the server.
-- Stream tickets are temporary. Audio files and temporary stream URLs are not
-  written into the account database.
-- Guest data stays in the app's private device storage. Account downloads still
-  stay on the device; only music-reference data is synced.
+The server no longer searches music sites, resolves provider streams, proxies
+audio, serves media files, or offers audio downloads. It stores account and
+music-reference data only. The phone contacts supported providers directly for
+online discovery and playback.
 
-## Fixed in this release
+The data API rejects saved stream URLs, download URLs, audio payloads, and
+private device paths. It accepts only validated public YouTube or Spotify track
+references, plus small metadata needed for the library and recommendations.
 
-### HTTPS only for installed apps
+## Current protections
 
-The iOS and Android projects used to allow normal HTTP traffic so local testing
-was easier. That is not safe for a release build: a person on the same network
-could read passwords, session tokens, music details, or audio traffic.
+- Passwords use salted scrypt hashes. Session tokens are stored only as SHA-256
+  digests and expire.
+- Guest data stays in the app sandbox. Account data is synced only after the
+  user creates or signs in to an account on their own server.
+- External pages and embeds are restricted to HTTPS YouTube and Spotify hosts.
+- Release builds do not allow cleartext HTTP traffic.
+- Browser CORS is an explicit allowlist through `MUSIC_ALLOWED_ORIGINS`.
+- There is no arbitrary file upload, code execution, audio upload, or audio
+  forwarding endpoint.
 
-The cleartext overrides were removed from `app.json`. Installed builds now need
-an HTTPS server. Local HTTP is still fine for an emulator, simulator, or a
-separate development build.
+## Before public hosting
 
-### Only trusted music links can open
+1. Use HTTPS, set `MUSIC_ALLOWED_ORIGINS` to your exact web URL, and keep the
+   data volume or database private.
+2. Put `EXPO_PUBLIC_YOUTUBE_API_KEY` under Android and iOS application
+   restrictions in Google Cloud. It is visible in a mobile build by design, so
+   do not leave it unrestricted.
+3. Move the data API to a real database before using Vercel. Vercel function
+   storage is temporary; a Supabase database in your own account is the planned
+   durable store.
+4. Update the Expo and React Native dependency tree before public release.
+   `npm audit --omit=dev --json` previously reported high and moderate issues.
+   Do not use `npm audit fix --force`; update within a compatible Expo SDK,
+   then run Expo Doctor, typecheck, and tests again.
 
-Cached phone data is not trustworthy on a rooted or infected device. Before
-Nocturne opens an external page or a WebView, `App.tsx` now checks that the URL
-uses HTTPS, has no embedded login details, and belongs to YouTube or Spotify.
-Anything else is ignored.
+## About infected phones
 
-## Do these before public hosting
-
-### 1. Update the Expo and React Native dependency tree - high priority
-
-`npm audit --omit=dev --json` currently reports 18 advisories: 11 high and 7
-moderate. They come from the Expo and React Native dependency tree in
-`package.json`.
-
-Do not run `npm audit fix --force`. Its suggested change does not keep the Expo
-SDK versions compatible. Instead, move to a supported patched Expo release,
-then run the audit, Expo Doctor, native exports, typecheck, and tests again.
-
-### 2. Restrict browser access to the server - fixed in code
-
-The server now accepts browser requests only from the exact URLs in
-`MUSIC_ALLOWED_ORIGINS`. Localhost remains available while developing. Native
-phone requests do not need a browser origin header.
-
-Before deployment, set `MUSIC_ALLOWED_ORIGINS` to the HTTPS web app URL. Unknown
-websites receive no browser-access header.
-
-### 3. Put a limit on anonymous music requests - fixed in code
-
-Guest search, online resolution, and guest recommendations are deliberately
-available without an account. They can start source lookups, so an open server
-needs a per-IP request limit on `/api/search`, `/api/online`, and
-`/api/guest/recommendations`.
-
-The server now allows 30 anonymous music requests per IP address every ten
-minutes across those routes. It already cancels disconnected streams and stops
-stalled source work. Set an additional limit at the hosting provider's edge when
-you deploy.
-
-## About viruses and infected phones
-
-Nocturne cannot scan, remove, or fully defend against malware that already owns
-a phone. Android and iOS sandbox apps from each other, and this app does not
-accept arbitrary device files, which is the useful boundary here.
-
-Use a current phone OS, install the signed app only from a source you trust, and
-keep the server on HTTPS. A rooted or seriously compromised device should not be
-used for an account you care about.
-
-## Before publishing
-
-- [x] No secrets or real user data in Git.
-- [x] Server data, downloads, environment files, and build caches ignored.
-- [x] HTTP disabled for release builds.
-- [x] External music links checked against a small allowlist.
-- [ ] Upgrade the vulnerable dependency tree.
-- [x] Production CORS allowlist available through `MUSIC_ALLOWED_ORIGINS`.
-- [x] Anonymous music request limit added.
+Nocturne cannot remove malware from a rooted or compromised device. Do not use
+such a device for an account you care about. Keep the operating system current,
+install only builds you trust, and use an HTTPS data API. The app's sandbox and
+the rejection of file paths and arbitrary uploads limit what an infected app can
+make Nocturne send, but they cannot protect secrets already visible to malware.

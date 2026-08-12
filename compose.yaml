@@ -4,9 +4,6 @@ services:
       context: .
       dockerfile: server/Dockerfile
     environment:
-      MUSIC_TOKEN: "${MUSIC_TOKEN:-}"
-      MUSIC_OWNER_NAME: ${MUSIC_OWNER_NAME:-Owner}
-      MUSIC_USERS_JSON: "${MUSIC_USERS_JSON:-}"
       MUSIC_ALLOWED_ORIGINS: "${MUSIC_ALLOWED_ORIGINS:-}"
       MUSIC_USER_STATE_FILE: /data/user_state.json
     ports:

@@ -1,7 +1,7 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import Slider from "@react-native-community/slider";
 import { Ionicons } from "@expo/vector-icons";
-import { Directory, File, Paths } from "expo-file-system";
+import { File, Paths } from "expo-file-system";
 import {
   requestNotificationPermissionsAsync,
   setAudioModeAsync,
@@ -50,11 +50,14 @@ import { WebView } from "react-native-webview";
 
 import {
   ApiError,
-  absoluteUrl,
-  authHeaders,
   musicApi,
   setUnauthorizedHandler,
 } from "./src/api";
+import {
+  directTrack,
+  directTrackFromSaved,
+  searchDeviceMusic,
+} from "./src/directMusic";
 import {
   Connection,
   ListenerIdentity,
@@ -106,9 +109,10 @@ const GUEST_PROFILE_KEY = "@nocturne/guest-profile-v1";
 const GUEST_DOWNLOADS_KEY = "@nocturne/guest-downloads-v1";
 const DEFAULT_CONNECTION: Connection = {
   baseUrl:
-    Platform.OS === "android"
+    process.env.EXPO_PUBLIC_NOCTURNE_API_URL ||
+    (Platform.OS === "android"
       ? "http://10.0.2.2:8787"
-      : "http://localhost:8787",
+      : "http://localhost:8787"),
   token: "",
 };
 type AccountMode = "login" | "signup" | "claim";
@@ -274,8 +278,6 @@ const trustedMusicUrl = (value?: string) => {
     return "";
   }
 };
-const safeFilePart = (value: string, fallback: string) =>
-  value.replace(/[^a-z0-9._-]+/gi, "-").replace(/^-+|-+$/g, "") || fallback;
 const formatTime = (seconds: number) => {
   if (!Number.isFinite(seconds) || seconds <= 0) return "0:00";
   const whole = Math.floor(seconds);
@@ -1049,7 +1051,6 @@ function MusicApp() {
   const [searchedQuery, setSearchedQuery] = useState("");
   const [searchFocused, setSearchFocused] = useState(false);
   const [onlineLoading, setOnlineLoading] = useState("");
-  const [onlineDownloadLoading, setOnlineDownloadLoading] = useState("");
   const [refreshing, setRefreshing] = useState(false);
   const [connecting, setConnecting] = useState(false);
   const [connected, setConnected] = useState(false);
@@ -1089,7 +1090,6 @@ function MusicApp() {
   const activeConnection = useRef(connection);
   const activeTracks = useRef(tracks);
   const expiredSession = useRef("");
-  const streamRecovery = useRef(false);
   const offlineStorageKey = useRef("");
   const profileStorageKey = useRef("");
   const legacyDownloads = useRef<Record<string, string> | null>(null);
@@ -1102,7 +1102,6 @@ function MusicApp() {
   const searchResultsMotion = useRef(new Animated.Value(0)).current;
   const searchSweepMotion = useRef(new Animated.Value(0)).current;
   const hasSearchQuery = Boolean(query);
-  const deviceListenerId = guestMode ? "guest" : listener?.id || "";
   activeConnection.current = connection;
   activeTracks.current = tracks;
 
@@ -1377,7 +1376,25 @@ function MusicApp() {
               activeTracks.current,
             );
         if (request !== recommendationRequest.current) return;
-        setRecommendations(feed);
+        const sections = await Promise.all(
+          feed.sections.map(async (section) => {
+            if (!section.query || section.tracks.length) return section;
+            try {
+              const results = await searchDeviceMusic(section.query);
+              return {
+                ...section,
+                tracks: results.slice(0, 4).map((track) => ({
+                  ...track,
+                  reason: section.reason || "Based on your listening.",
+                })),
+              };
+            } catch {
+              return section;
+            }
+          }),
+        );
+        if (request !== recommendationRequest.current) return;
+        setRecommendations({ ...feed, sections });
         setRecommendationError("");
       } catch {
         if (request !== recommendationRequest.current) return;
@@ -1624,26 +1641,9 @@ function MusicApp() {
       if (offline[track.id]) {
         return { uri: offline[track.id], name: track.title };
       }
-      if (track.onlineOnly) {
-        if (!track.streamUrl) {
-          throw new Error("This live source needs to be tuned again.");
-        }
-        return {
-          uri: absoluteUrl(connection, track.streamUrl),
-          name: track.title,
-        };
-      }
-      if (Platform.OS === "web") {
-        const ticket = await musicApi.streamTicket(connection, track.id);
-        return { uri: absoluteUrl(connection, ticket.url), name: track.title };
-      }
-      return {
-        uri: absoluteUrl(connection, track.streamUrl),
-        headers: authHeaders(connection),
-        name: track.title,
-      };
+      throw new Error("Play an online source or import a file stored on this phone.");
     },
-    [connection, offline],
+    [offline],
   );
 
   const rememberOnlineTrack = useCallback(
@@ -1747,20 +1747,10 @@ function MusicApp() {
       else setQueue((items) => (items.includes(track.id) ? items : [...items, track.id]));
       const request = ++playRequest.current;
       try {
-        let playable = track;
-        if (
-          track.onlineOnly &&
-          !offline[track.id] &&
-          !track.streamUrl &&
-          !track.embedUrl
-        ) {
-          const resolved = await musicApi.playOnline(connection, track);
-          playable = resolved.track;
-          setOnlineTracks((items) => [
-            ...items.filter((item) => item.id !== playable.id),
-            playable,
-          ]);
-        }
+        const playable =
+          track.onlineOnly && !offline[track.id]
+            ? directTrackFromSaved(track)
+            : track;
         if (
           request !== playRequest.current ||
           session !== listenerSession.current
@@ -1873,55 +1863,6 @@ function MusicApp() {
     }
   }, [goNext, status.didJustFinish]);
 
-  useEffect(() => {
-    if (!status.error) {
-      streamRecovery.current = false;
-      return;
-    }
-    if (
-      !current?.onlineOnly ||
-      current.embedUrl ||
-      offline[current.id] ||
-      streamRecovery.current
-    ) {
-      return;
-    }
-    streamRecovery.current = true;
-    const session = listenerSession.current;
-    let cancelled = false;
-    (async () => {
-      try {
-        const { track } = await musicApi.playOnline(connection, current);
-        if (cancelled || session !== listenerSession.current) return;
-        setOnlineTracks((items) => [
-          ...items.filter((item) => item.id !== track.id),
-          track,
-        ]);
-        await playTrack(track, undefined, false);
-      } catch {
-        if (cancelled || session !== listenerSession.current) return;
-        if (current.fallbackEmbedUrl) {
-          const fallback = {
-            ...current,
-            embedUrl: current.fallbackEmbedUrl,
-            streamUrl: "",
-            downloadUrl: "",
-          };
-          setCurrent(fallback);
-          setOnlineTracks((items) =>
-            items.map((item) => (item.id === fallback.id ? fallback : item)),
-          );
-          setOnlinePlayerOpen(true);
-        } else {
-          setError("The live source expired and could not be tuned again.");
-        }
-      }
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, [connection, current, offline, playTrack, status.error]);
-
   const togglePlayback = () => {
     if (!current) {
       if (tracks[0]) playTrack(tracks[0], tracks);
@@ -1984,82 +1925,6 @@ function MusicApp() {
       if (session !== listenerSession.current) return;
       setError(reason instanceof Error ? reason.message : "Genre was not saved");
       if (connection.token) refresh(connection, true);
-    }
-  };
-
-  const saveOffline = async (track: Track) => {
-    if (Platform.OS === "web") {
-      Alert.alert(
-        "Native app feature",
-        "Offline downloads are available in the Android and iOS builds.",
-      );
-      return;
-    }
-    if (!deviceListenerId) return;
-    if (!track.downloadUrl) {
-      Alert.alert(
-        "Download unavailable",
-        "This source can be played live, but it does not offer a downloadable audio file.",
-      );
-      return;
-    }
-    const session = listenerSession.current;
-    const storageKey = offlineStorageKey.current;
-    const existingOffline = offline;
-    try {
-      const directory = new Directory(
-        Paths.document,
-        "nocturne-downloads",
-        safeFilePart(serverHost(connection.baseUrl), "server"),
-        safeFilePart(deviceListenerId, "listener"),
-      );
-      directory.create({ idempotent: true, intermediates: true });
-      const extension = safeFilePart(track.fileExtension || "m4a", "m4a");
-      const destination = new File(
-        directory,
-        `${safeFilePart(track.id, "track")}.${extension}`,
-      );
-      setDownloadProgress((items) => ({ ...items, [track.id]: 0 }));
-      const downloaded = await File.downloadFileAsync(
-        absoluteUrl(connection, track.downloadUrl),
-        destination,
-        {
-          headers: connection.token ? authHeaders(connection) : {},
-          idempotent: true,
-          onProgress: ({ bytesWritten, totalBytes }) => {
-            if (
-              totalBytes > 0 &&
-              session === listenerSession.current
-            ) {
-              setDownloadProgress((items) => ({
-                ...items,
-                [track.id]: bytesWritten / totalBytes,
-              }));
-            }
-          },
-        },
-      );
-      const next = { ...existingOffline, [track.id]: downloaded.uri };
-      if (storageKey) {
-        await AsyncStorage.setItem(
-          storageKey,
-          JSON.stringify(next),
-        );
-      }
-      if (session === listenerSession.current) setOffline(next);
-    } catch (reason) {
-      if (session !== listenerSession.current) return;
-      Alert.alert(
-        "Download failed",
-        reason instanceof Error ? reason.message : "The track could not be saved",
-      );
-    } finally {
-      if (session !== listenerSession.current) return;
-      setDownloadProgress((items) => {
-        const next = { ...items };
-        delete next[track.id];
-        return next;
-      });
     }
   };
 
@@ -2140,42 +2005,6 @@ function MusicApp() {
     }
   };
 
-  const downloadToPhone = async (item: Track | SearchResult) => {
-    if (Platform.OS === "web") {
-      Alert.alert(
-        "Made for the phone app",
-        "Downloads are available in the Android and iOS app.",
-      );
-      return;
-    }
-    if (onlineDownloadLoading) return;
-    const session = listenerSession.current;
-    setOnlineDownloadLoading(item.id);
-    setError("");
-    try {
-      let track: Track;
-      if (!("onlineOnly" in item) || item.onlineOnly) {
-        const resolved = await musicApi.playOnline(connection, item);
-        if (session !== listenerSession.current) return;
-        track = await rememberOnlineTrack(resolved.track);
-      } else {
-        track = item;
-      }
-      if (session !== listenerSession.current) return;
-      await saveOffline(track);
-    } catch (reason) {
-      if (session !== listenerSession.current) return;
-      Alert.alert(
-        "Download failed",
-        reason instanceof Error
-          ? reason.message
-          : "This source could not be downloaded.",
-      );
-    } finally {
-      if (session === listenerSession.current) setOnlineDownloadLoading("");
-    }
-  };
-
   const runRemoteSearch = async () => {
     const session = listenerSession.current;
     const trimmed = query.trim();
@@ -2186,14 +2015,14 @@ function MusicApp() {
     setSearchError("");
     setSearchedQuery(trimmed);
     try {
-      const data = await musicApi.search(connection, trimmed);
+      const results = await searchDeviceMusic(trimmed);
       if (
         session !== listenerSession.current ||
         request !== searchRequest.current
       ) {
         return;
       }
-      setRemoteResults(data.results);
+      setRemoteResults(results);
     } catch (reason) {
       if (
         session !== listenerSession.current ||
@@ -2221,7 +2050,7 @@ function MusicApp() {
     setOnlineLoading(result.id);
     setError("");
     try {
-      const { track } = await musicApi.playOnline(connection, result);
+      const track = directTrack(result);
       if (session !== listenerSession.current) return;
       setOnlineTracks((items) => [
         ...items.filter((item) => item.id !== track.id),
@@ -2397,7 +2226,6 @@ function MusicApp() {
     searchRequest.current += 1;
     setSearching(false);
     setOnlineLoading("");
-    setOnlineDownloadLoading("");
     setRefreshing(false);
     setRecommendationsLoading(false);
     setRecommendations(null);
@@ -2786,8 +2614,7 @@ function MusicApp() {
     status.playing;
   const accountRequired =
     !guestMode && (!listener || Boolean(listener.needsPassword));
-  const downloadsBusy =
-    Boolean(onlineDownloadLoading) || Boolean(Object.keys(downloadProgress).length);
+  const downloadsBusy = Boolean(Object.keys(downloadProgress).length);
   const playbackAvailable = Boolean(current || tracks[0]);
   const onlineEmbedHeight =
     current?.source === "spotify"
@@ -3326,27 +3153,6 @@ function MusicApp() {
                     {result.duration ? ` · ${formatTime(result.duration)}` : ""}
                   </Text>
                 </View>
-              </Pressable>
-              <Pressable
-                accessibilityLabel={`Download ${result.title} to this phone`}
-                accessibilityRole="button"
-                disabled={Boolean(onlineDownloadLoading)}
-                onPress={() => downloadToPhone(result)}
-                style={({ pressed }) => [
-                  styles.pocketButton,
-                  pressed && styles.pressed,
-                  onlineDownloadLoading && styles.disabled,
-                ]}
-              >
-                <Ionicons
-                  name={
-                    onlineDownloadLoading === result.id
-                      ? "hourglass-outline"
-                      : "arrow-down"
-                  }
-                  size={18}
-                  color={C.ink}
-                />
               </Pressable>
             </View>
           ))}
@@ -4115,42 +3921,20 @@ function MusicApp() {
               />
             </View>
             <View style={styles.utilityRow}>
-              <Pressable
-                accessibilityLabel={
-                  current && offline[current.id]
-                    ? "Remove offline download"
-                    : "Download for offline playback"
-                }
-                accessibilityRole="button"
-                accessibilityState={{ disabled: !current }}
-                disabled={!current}
-                onPress={() =>
-                  current &&
-                  (offline[current.id]
-                      ? removeOffline(current)
-                      : downloadToPhone(current))
-                }
-                style={({ pressed }) => [
-                  styles.utilityButton,
-                  pressed && styles.pressed,
-                  !current && styles.disabled,
-                ]}
-              >
-                <Ionicons
-                  name={
-                    current && offline[current.id]
-                        ? "checkmark-circle"
-                        : "arrow-down-circle-outline"
-                  }
-                  size={19}
-                  color={C.signal}
-                />
-                <Text style={styles.utilityText}>
-                  {current && offline[current.id]
-                      ? "Offline"
-                      : "Download"}
-                </Text>
-              </Pressable>
+              {current && offline[current.id] ? (
+                <Pressable
+                  accessibilityLabel="Remove offline download"
+                  accessibilityRole="button"
+                  onPress={() => removeOffline(current)}
+                  style={({ pressed }) => [
+                    styles.utilityButton,
+                    pressed && styles.pressed,
+                  ]}
+                >
+                  <Ionicons name="checkmark-circle" size={19} color={C.signal} />
+                  <Text style={styles.utilityText}>Offline</Text>
+                </Pressable>
+              ) : null}
               <Pressable
                 accessibilityLabel={
                   sleepUntil ? "Change or turn off sleep timer" : "Set sleep timer"
@@ -4624,19 +4408,16 @@ function MusicApp() {
                       setTrackMenu(null);
                     }}
                   />
-                  <MenuAction
-                    icon={
-                      offline[trackMenu.id]
-                        ? "trash-outline"
-                        : "arrow-down-circle-outline"
-                    }
-                    label={offline[trackMenu.id] ? "Remove download" : "Download"}
-                    onPress={() => {
-                      if (offline[trackMenu.id]) removeOffline(trackMenu);
-                      else downloadToPhone(trackMenu);
-                      setTrackMenu(null);
-                    }}
-                  />
+                  {offline[trackMenu.id] ? (
+                    <MenuAction
+                      icon="trash-outline"
+                      label="Remove download"
+                      onPress={() => {
+                        removeOffline(trackMenu);
+                        setTrackMenu(null);
+                      }}
+                    />
+                  ) : null}
                   {selectedPlaylist ? (
                     <MenuAction
                       destructive

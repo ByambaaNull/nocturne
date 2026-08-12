@@ -7,7 +7,6 @@ import type {
   RecommendationFeed,
   RecommendationProfile,
   SavedTrackInput,
-  SearchResult,
   SignupCredentials,
   Track,
 } from "./types";
@@ -182,17 +181,6 @@ export const musicApi = {
       }),
     }),
 
-  streamTicket: (connection: Connection, id: string) =>
-    request<{ url: string }>(connection, `/api/tracks/${id}/ticket`, {
-      method: "POST",
-    }),
-
-  search: (connection: Connection, query: string) =>
-    request<{ results: SearchResult[] }>(
-      connection,
-      `/api/search?q=${encodeURIComponent(query)}`,
-    ),
-
   recommendations: (connection: Connection) =>
     request<RecommendationFeed>(connection, "/api/recommendations"),
 
@@ -218,19 +206,6 @@ export const musicApi = {
     request<RecommendationFeed>(connection, "/api/recommendations", {
       method: "POST",
       body: JSON.stringify({ profile }),
-    }),
-
-  playOnline: (connection: Connection, result: SearchResult) =>
-    request<{ track: Track }>(connection, "/api/online", {
-      method: "POST",
-      body: JSON.stringify({
-        query: result.sourceUrl,
-        title: result.title,
-        artist: result.artist,
-        artworkUrl: result.artworkUrl,
-        duration: result.duration,
-        genre: result.genre || "",
-      }),
     }),
 
   saveTrack: (connection: Connection, track: SavedTrackInput) =>

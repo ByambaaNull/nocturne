@@ -35,6 +35,7 @@ export type Playlist = {
 
 export type SearchResult = {
   id: string;
+  source: "youtube" | "spotify";
   title: string;
   artist: string;
   duration: number;
@@ -60,6 +61,8 @@ export type RecommendationSection = {
   title: string;
   subtitle: string;
   genre: string;
+  query?: string;
+  reason?: string;
   tracks: RecommendationResult[];
 };
 
