@@ -16,6 +16,7 @@ const origins = new Set(
     .map((value) => value.trim())
     .filter(Boolean),
 );
+const attempts = new Map();
 
 class HttpError extends Error {
   constructor(status, message) {
@@ -33,6 +34,16 @@ const unix = (value) => {
   const date = new Date(value || 0).getTime();
   return Number.isFinite(date) ? Math.floor(date / 1000) : 0;
 };
+
+function limit(req, key, maximum, windowMs) {
+  const ip = String(req.headers["x-forwarded-for"] || req.socket?.remoteAddress || "unknown").split(",")[0].trim();
+  const name = `${key}\u0000${ip}`;
+  const nowMs = Date.now();
+  const entries = (attempts.get(name) || []).filter((time) => time > nowMs - windowMs);
+  if (entries.length >= maximum) throw new HttpError(429, "Try again later");
+  entries.push(nowMs);
+  attempts.set(name, entries);
+}
 
 function validateUsername(value) {
   const username = usernameOf(value);
@@ -252,8 +263,9 @@ export default async function handler(req, res) {
     const path = req.url.split("?")[0]; const query = new URL(req.url, "https://nocturne.invalid").searchParams;
     if (path === "/" || path === "/health") return json(res, 200, { ok: true, service: "user-data" });
     const body = await readBody(req);
-    if (path === "/api/guest/recommendations" && req.method === "POST") return json(res, 200, recommendations((body.tracks || []).map((track) => ({ ...track, playCount: Number(track.playCount || 0) })), {}));
+    if (path === "/api/guest/recommendations" && req.method === "POST") { limit(req, "guest-recommendations", 30, 10 * 60 * 1000); return json(res, 200, recommendations((body.tracks || []).map((track) => ({ ...track, playCount: Number(track.playCount || 0) })), {})); }
     if (path === "/api/auth/signup" && req.method === "POST") {
+      limit(req, "signup", 5, 60 * 60 * 1000);
       const username = validateUsername(body.username); const displayName = clean(body.displayName, 40); const password = validatePassword(body.password); if (!displayName) throw new HttpError(400, "Display name is required");
       if (await one("nocturne_users", `username=eq.${username}&select=id`)) throw new HttpError(409, "Username is already taken");
       const row = (await db("nocturne_users", "POST", "", { username, display_name: displayName, password_hash: await passwordHash(password) }))[0];
@@ -261,6 +273,7 @@ export default async function handler(req, res) {
       const token = await issueSession(row.id); return json(res, 201, { token, listener: listener(row) });
     }
     if (path === "/api/auth/login" && req.method === "POST") {
+      limit(req, `login:${usernameOf(body.username)}`, 10, 15 * 60 * 1000);
       const username = validateUsername(body.username); const user = await one("nocturne_users", `username=eq.${username}&select=*`);
       if (!user || !(await passwordMatches(String(body.password || ""), user.password_hash))) throw new HttpError(401, "Invalid username or password");
       return json(res, 200, { token: await issueSession(user.id), listener: listener(user) });
