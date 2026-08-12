@@ -1,6 +1,12 @@
+import { Platform } from "react-native";
 import type { SearchResult, Track } from "./types";
 
-const YOUTUBE_API_KEY = process.env.EXPO_PUBLIC_YOUTUBE_API_KEY || "";
+const YOUTUBE_API_KEY =
+  Platform.select({
+    android: process.env.EXPO_PUBLIC_YOUTUBE_ANDROID_API_KEY,
+    ios: process.env.EXPO_PUBLIC_YOUTUBE_IOS_API_KEY,
+    web: process.env.EXPO_PUBLIC_YOUTUBE_WEB_API_KEY,
+  }) || "";
 const NON_MUSIC_TITLE =
   /\b(?:trailer|teaser|gameplay|walkthrough|playthrough|reaction|review|news|podcast|interview|documentary|cutscene|tv spot|behind the scenes|making of|explained|full movie|game movie|all missions)\b/i;
 const YOUTUBE_HOSTS = new Set([

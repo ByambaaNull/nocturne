@@ -34,9 +34,9 @@ references, plus small metadata needed for the library and recommendations.
 
 1. Use HTTPS, set `MUSIC_ALLOWED_ORIGINS` to your exact web URL, and keep the
    data volume or database private.
-2. Put `EXPO_PUBLIC_YOUTUBE_API_KEY` under Android and iOS application
-   restrictions in Google Cloud. It is visible in a mobile build by design, so
-   do not leave it unrestricted.
+2. Put each platform-specific `EXPO_PUBLIC_YOUTUBE_*_API_KEY` under its own
+   Android, iOS, or web restriction in Google Cloud. These keys are visible in
+   their builds by design, so do not leave any of them unrestricted.
 3. Move the data API to a real database before using Vercel. Vercel function
    storage is temporary; a Supabase database in your own account is the planned
    durable store.

@@ -52,10 +52,11 @@ In a second terminal:
 npm start
 ```
 
-For text search, copy `.env.example` to `.env` and set
-`EXPO_PUBLIC_YOUTUBE_API_KEY`. Restrict that Google Cloud key to this app's
-Android package and iOS bundle identifier. It is used on the phone, so it must
-be restricted rather than treated as a secret.
+For text search, copy `.env.example` to `.env` and set the platform-specific
+YouTube keys. Restrict Android keys to `com.personal.nocturnemusic` and its
+signing certificate SHA-1, iOS keys to `com.personal.nocturnemusic`, and web
+keys to the exact web origin. They are used by the app, so they must be
+restricted rather than treated as secrets.
 
 For local account testing, use one of these server addresses in the account
 screen:
