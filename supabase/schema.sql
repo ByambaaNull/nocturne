@@ -73,3 +73,7 @@ alter table public.nocturne_tracks enable row level security;
 alter table public.nocturne_playlists enable row level security;
 alter table public.nocturne_playlist_tracks enable row level security;
 alter table public.nocturne_recommendation_profiles enable row level security;
+
+-- The service role is used only by the Vercel data API. No anon or
+-- authenticated browser/client role receives table privileges.
+grant select, insert, update, delete on all tables in schema public to service_role;

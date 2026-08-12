@@ -14,7 +14,10 @@
     "android": {
       "package": "com.personal.nocturnemusic",
       "permissions": [
-        "android.permission.POST_NOTIFICATIONS"
+        "android.permission.POST_NOTIFICATIONS",
+        "android.permission.MODIFY_AUDIO_SETTINGS",
+        "android.permission.FOREGROUND_SERVICE",
+        "android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK"
       ],
       "adaptiveIcon": {
         "foregroundImage": "./assets/icon.png",
@@ -38,6 +41,12 @@
       "expo-font",
       "expo-asset",
       "expo-secure-store"
-    ]
+    ],
+    "extra": {
+      "eas": {
+        "projectId": "9866b556-a669-485d-a359-2c575187d335"
+      }
+    },
+    "owner": "byambasuren1"
   }
 }
